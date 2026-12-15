@@ -283,6 +283,7 @@ function paramsTela() {
 }
 
 function pintarAba() {
+  try { sessionStorage.setItem('vendedores:aba', _aba); } catch (e) {}   // a seta de voltar do vendedor usa
   for (const a of ['ranking', 'divisao']) {
     const b = document.getElementById('aba_' + a);
     b.classList.toggle('active', a === _aba); b.setAttribute('aria-selected', a === _aba);
