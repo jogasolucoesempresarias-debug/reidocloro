@@ -259,3 +259,34 @@ def test_so_admin_autoriza_preco(client, usuario_supervisor, usuario_admin, pedi
     client.get('/logout')
     login_as(client, usuario_admin['email'], usuario_admin['senha'])
     assert client.post(f'/api/faturamento/pedidos/{pid}/autorizar', json={}).status_code == 200
+
+
+def test_faturar_no_painel_pede_leitura_do_erp(client, usuario_admin, pedido_teste):
+    """Faturou (ou cancelou o faturamento): o painel deixa o aviso que o servidor lê a cada minuto (carga_direta.sh)."""
+    import server
+    c, pid = pedido_teste
+    login_as(client, usuario_admin['email'], usuario_admin['senha'])
+    base, chave = f'/api/faturamento/pedidos/{pid}/', 'sollis:ler_erp'
+    server._R.delete(chave)
+    assert client.post(base + 'faturar', json={'nf': ''}).status_code == 400
+    assert not server._R.exists(chave)                                     # não faturou: não pede leitura
+    assert client.post(base + 'faturar', json={'nf': '13999'}).status_code == 200
+    assert server._R.exists(chave) and 0 < server._R.ttl(chave) <= 6 * 3600
+    server._R.delete(chave)
+    assert client.post(base + 'cancelar-faturamento', json={'motivo': 'nota errada'}).status_code == 200
+    assert server._R.exists(chave)
+    server._R.delete(chave)
+
+
+def test_redis_fora_do_ar_nao_impede_faturar(client, usuario_admin, pedido_teste, monkeypatch):
+    import redis
+
+    import server
+    c, pid = pedido_teste
+    login_as(client, usuario_admin['email'], usuario_admin['senha'])
+
+    def caiu(*a, **k):
+        raise redis.RedisError('fora do ar')
+    monkeypatch.setattr(server._R, 'set', caiu)
+    assert client.post(f'/api/faturamento/pedidos/{pid}/faturar', json={'nf': '13998'}).status_code == 200
+    assert _status(c, pid) == ('faturado', '13998')

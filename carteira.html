@@ -1033,7 +1033,7 @@ function seloPedidoApp(p) {
   const txt = p.faturado ? `🧾 faturado no app ${dia}` : `🛒 pedido no app ${dia}`;
   const tip = (p.faturado ? 'Pedido do app já faturado' : 'Pedido do app ainda a faturar') +
     ` (nº ${p.id}, ${BRL.format(p.total)}). A venda só entra nos números (dias sem comprar, venda 12m, segmento) ` +
-    'quando a nota chega na base de vendas — carga da madrugada.';
+    'quando a nota chega na base de vendas: 1 a 2 minutos depois de faturar aqui, ou na leitura de hora em hora do ERP.';
   return `<div title="${tip}" style="font-size:.66rem;color:${p.faturado ? 'var(--green)' : 'var(--accent)'};white-space:nowrap;font-family:'DM Sans',sans-serif;">${txt}</div>`;
 }
 

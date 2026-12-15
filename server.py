@@ -13029,7 +13029,17 @@ def api_faturamento_pedido(pid):
     return jsonify({'ok': True, 'pedido': ped, 'pode_operar': _pode_operar_fila(), 'erp': _athenas_info()})
 
 
-def _acao_fila(pid, fn):
+def _pedir_leitura_erp():
+    """Deixa o aviso para o servidor ler o ERP agora (carga_direta.sh --se-pedido, a cada minuto): a nota recém-faturada
+    entra nas análises em 1 a 2 min, sem esperar a leitura de hora em hora. Só um aviso: se o Redis falhar, o
+    faturamento vale do mesmo jeito e a leitura seguinte traz a nota."""
+    try:
+        _R.set('sollis:ler_erp', datetime.now(timezone.utc).isoformat(), ex=6 * 3600)
+    except redis.RedisError as e:
+        print(f'[ler_erp] aviso não gravado: {e}')
+
+
+def _acao_fila(pid, fn, ler_erp=False):
     if not _pode_operar_fila():
         return jsonify({'ok': False, 'error': 'Só admin ou supervisor operam a fila'}), 403
     c = _db_app()
@@ -13050,6 +13060,8 @@ def _acao_fila(pid, fn):
         return jsonify({'ok': False, 'error': str(e)}), 400
     finally:
         c.close()
+    if ler_erp:
+        _pedir_leitura_erp()
     return jsonify({'ok': True, 'resultado': out, 'pedido': ped})
 
 
@@ -13064,7 +13076,7 @@ def api_faturamento_faturar(pid):
         except (TypeError, ValueError):
             raise ValueError('Quantidades inválidas')
         return ped_mod.faturar(c, pid, body.get('nf'), _usuario_evento(), qtds, body.get('versao'))
-    return _acao_fila(pid, fn)
+    return _acao_fila(pid, fn, ler_erp=True)
 
 
 @app.route('/api/faturamento/pedidos/<int:pid>/cancelar', methods=['POST'])
@@ -13101,7 +13113,7 @@ def api_faturamento_devolver(pid):
 @login_required
 def api_faturamento_cancelar_faturamento(pid):
     body = request.get_json() or {}
-    return _acao_fila(pid, lambda c: ped_mod.cancelar_faturamento(c, pid, body.get('motivo'), _usuario_evento(), body.get('versao')))
+    return _acao_fila(pid, lambda c: ped_mod.cancelar_faturamento(c, pid, body.get('motivo'), _usuario_evento(), body.get('versao')), ler_erp=True)
 
 
 @app.route('/api/faturamento/pedidos/<int:pid>/reativar', methods=['POST'])
