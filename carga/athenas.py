@@ -103,12 +103,25 @@ def exportar(fdb, empresa, saida, desde='2024-01-01'):
         print(f'{nome}_{empresa}: {len(linhas)} registros')
 
 
+def sql_devolucoes(desde):
+    """Devolução de cliente e estorno de NF-e não cancelada no prazo (entradas), item a item — só para a comissão.
+    DOCUMENTOFISCALORIGINAL = número da nossa nota que voltou (nem sempre preenchido na devolução)."""
+    campos = ["E.IDMASTER", "E.NUMERODOCUMENTOFISCAL", "E.DATAMOVIMENTO", "T.NOME", "E.CODIGOPESSOA",
+              "E.DOCUMENTOFISCALORIGINAL", "M.CODIGOPRODUTO", "M.QUANTIDADE", "M.VALORTOTAL"]
+    return (f"SELECT {_linha(campos)} FROM TABENTRADASAIDA E JOIN TABMOVPRODUTOS M ON M.IDMASTER = E.IDMASTER "
+            f"LEFT JOIN TABTIPOMOVIMENTO T ON T.CODIGO = E.CODIGOTIPOMOVIMENTO "
+            f"WHERE E.TIPO = 'E' AND E.DATACANCELAMENTO IS NULL AND E.DATAMOVIMENTO >= '{desde}' "
+            f"AND ((T.NOME CONTAINING 'DEVOLU' AND (T.NOME CONTAINING 'CLIENTE' OR T.NOME CONTAINING 'VENDA')) "
+            f"OR T.NOME CONTAINING 'ESTORNO NF');")
+
+
 def sql_direto(desde):
     """As quatro consultas numa transação só, SOMENTE LEITURA e SNAPSHOT (a mesma foto do banco para notas e itens).
     Cada bloco é aberto por uma linha #nome; #fim prova que a leitura chegou até o final."""
     partes = ['SET BAIL ON;', 'SET HEADING OFF;', 'COMMIT;', 'SET TRANSACTION READ ONLY ISOLATION LEVEL SNAPSHOT;']
     for nome, sql in sqls(desde).items():
         partes += [f"SELECT '#{nome}' FROM RDB$DATABASE;", sql.replace('SET HEADING OFF;\n', '').strip()]
+    partes += ["SELECT '#devolucoes' FROM RDB$DATABASE;", sql_devolucoes(desde)]   # opcional (pode vir vazio)
     return '\n'.join(partes + ["SELECT '#fim' FROM RDB$DATABASE;", 'COMMIT;', ''])
 
 
@@ -151,8 +164,9 @@ def exportar_direto(conexao, empresa, saida, desde='2024-01-01'):
         blocos = separar_direto(texto)
     except ValueError as e:
         raise SystemExit(f'empresa {empresa}: {e}') from None
-    for nome in ('notas', 'itens', 'clientes', 'produtos'):
-        (saida / f'{nome}_{empresa}.psv').write_text('\n'.join(blocos[nome]) + '\n', encoding='utf-8')
+    for nome in ('notas', 'itens', 'clientes', 'produtos', 'devolucoes'):
+        if nome in blocos:
+            (saida / f'{nome}_{empresa}.psv').write_text('\n'.join(blocos[nome]) + '\n', encoding='utf-8')
     print(f'empresa {empresa}: ' + ' · '.join(f'{len(blocos[n])} {n}' for n in ('notas', 'itens', 'clientes', 'produtos')))
 
 
@@ -210,6 +224,33 @@ def ler_exports(pasta, regras):
             produtos[(emp, cod)] = {'empresa': emp, 'codproduto': cod, 'nome': nome, 'unidade': un, 'ncm': ncm,
                                     'ativo': ativo not in ('0', 'N', 'F'), 'grupo': grupo, 'peso': _dec(peso)}
     return notas, itens, clientes, produtos
+
+
+def ler_devolucoes(pasta, regras):
+    """Devoluções e estornos (devolucoes_<empresa>.psv). None = a leitura não trouxe o bloco (export antigo):
+    a tabela da base fica como está."""
+    out, achou = [], False
+    for emp_s in regras['empresas']:
+        emp = int(emp_s)
+        if not (Path(pasta) / f'devolucoes_{emp}.psv').exists():
+            continue
+        achou = True
+        for idm, num, dmov, tnome, codp, orig, codprod, qt, val in _ler(pasta, 'devolucoes', emp, 9):
+            o = _so_digitos(orig)
+            out.append({'empresa': emp, 'idmaster': idm, 'numero': int(num) if num.isdigit() else None,
+                        'data': _data(dmov), 'tipo': 'estorno' if 'ESTORNO' in tnome.upper() else 'devolucao',
+                        'tipo_nome': tnome, 'codpessoa': codp, 'nota_original': int(o) if o else None,
+                        'codproduto': codprod, 'qt': _dec(qt), 'valor': _dec(val)})
+    return out if achou else None
+
+
+def gravar_devolucoes(cur, devol):
+    cur.execute(DDL)
+    cur.execute("TRUNCATE athenas_devolucao")
+    cur.executemany("INSERT INTO athenas_devolucao VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                    [(d['empresa'], d['idmaster'], d['numero'], d['data'], d['tipo'], d['tipo_nome'], d['codpessoa'],
+                      d['nota_original'], d['codproduto'], d['qt'], d['valor']) for d in devol if d['data']])
+    return len(devol)
 
 
 def _chave_nome(s):
@@ -344,6 +385,10 @@ CREATE INDEX IF NOT EXISTS ix_athenas_cliente_codcli ON athenas_cliente (codcli)
 CREATE TABLE IF NOT EXISTS athenas_produto (
     empresa SMALLINT, codproduto TEXT, codprod INTEGER, nome TEXT, unidade TEXT, ncm TEXT, ativo BOOLEAN,
     grupo TEXT, peso NUMERIC(14,4), PRIMARY KEY (empresa, codproduto));
+-- devolução de cliente e estorno de NF-e (entradas), item a item: a comissão desconta no mês em que acontecem
+CREATE TABLE IF NOT EXISTS athenas_devolucao (
+    empresa SMALLINT, idmaster TEXT, numero BIGINT, data DATE, tipo TEXT, tipo_nome TEXT, codpessoa TEXT,
+    nota_original BIGINT, codproduto TEXT, qt NUMERIC(14,4), valor NUMERIC(14,2));
 CREATE TABLE IF NOT EXISTS athenas_carga (
     id SERIAL PRIMARY KEY, carregado_em TIMESTAMPTZ NOT NULL DEFAULT NOW(), dados_ate DATE,
     notas INTEGER, clientes INTEGER, clientes_vinculados INTEGER, produtos INTEGER, produtos_vinculados INTEGER);
@@ -862,6 +907,9 @@ def main(argv):
         if '--aplicar' in argv:
             with c.cursor() as cur:
                 gravar(cur, notas, itens, clientes, produtos)
+                devol = ler_devolucoes(argv[2], regras)
+                if devol is not None:
+                    print(f"devoluções e estornos (itens): {gravar_devolucoes(cur, devol)}")
                 n = enriquecer(cur)
             c.commit()
             print(f"clientes das análises com cidade/UF do ERP: {n}")

@@ -30,6 +30,7 @@
       { href: '/', rotulo: 'Dashboard', ic: '📊' },
       { href: '/pedidos', rotulo: 'Pedidos', ic: '🛒' },
       { href: '/metas', rotulo: 'Metas', ic: '🎯' },
+      { href: '/comissao', rotulo: 'Comissão', ic: '💰', comissao: true },
       { href: '/carteira', rotulo: 'Carteira', ic: '👥' },
       { href: '/vendedores', rotulo: 'Vendedores', ic: '👔', exceto: ['vendedor'] },
     ] },
@@ -255,6 +256,7 @@
         on ? 'aria-current="page"' : '',
         i.comercial === false ? '' : `data-menu="${i.href}"`,
         i.exceto ? `data-exceto="${i.exceto.join(',')}"` : '',
+        i.comissao ? 'data-comissao hidden' : '',   // só aparece para quem o /api/me liberar
       ].filter(Boolean).join(' ');
       return `<a ${attrs}><span class="ic">${i.ic}</span><span class="rotulo">${esc(i.rotulo)}</span></a>`;
     };
@@ -454,6 +456,9 @@
 
     // Admin: revelado só para admin (nasce hidden — falha de rede não expõe).
     if (me.role === 'admin') document.querySelectorAll('[data-so-admin]').forEach(l => { l.hidden = false; });
+
+    // Comissão: admin/supervisor; vendedor só depois que o admin liberar (me.comissao).
+    if (me.comissao) document.querySelectorAll('[data-comissao]').forEach(l => { l.hidden = false; });
 
     // Itens vetados para certos perfis (ex.: vendedor não vê "Vendedores").
     document.querySelectorAll('[data-exceto]').forEach(a => {

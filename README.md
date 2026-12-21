@@ -341,7 +341,31 @@ vendas; projeção = realizado ÷ dias úteis decorridos × dias úteis do mês 
 A coluna "Limite" da tabela de preços (`preco_tabela.col_extra`) é o preço mínimo: abaixo dele o vendedor perde
 parte da comissão e precisa de autorização. O app avisa no item e no envio; o pedido chega à fila marcado
 **aguardando autorização** (`pedido.autorizacao = 'pendente'`) e só pode ser faturado depois que o admin clicar
-"Autorizar preço" (`/api/faturamento/pedidos/<id>/autorizar`), com evento no histórico do pedido.
+"Autorizar preço" (`/api/faturamento/pedidos/<id>/autorizar`), com evento no histórico do pedido. Ao autorizar,
+o admin escolhe quanto a comissão dos itens abaixo do limite cai: **1/3 ou 1/2** (`pedido.comissao_reducao`).
+
+### Comissão de vendas (`comissao.py`, tela `/comissao`, 21/12/2026)
+
+Regras combinadas com a Sollis (detalhes no topo de `comissao.py`):
+- **Base:** valor faturado do item (o Athenas guarda sem IPI e sem frete); vendedor = o da venda no painel
+  (`faturamento_vendas.codusur`, já com "vendedor por divisão"). Empresa do grupo não entra.
+- **Taxa** por categoria (divisão), com data de início (`comissao_taxa`). Sem taxa = zero, com aviso. As taxas do
+  contrato são gravadas no servidor por script fora do git (o repositório é público).
+- **Abaixo do limite:** redução de 1/3 ou 1/2 — do pedido autorizado ou decidida na tela por admin/supervisor
+  (`comissao_reducao`, por nota + produto, vale por cima). Venda direta no Athenas abaixo do limite fica "a decidir"
+  e trava o fechamento. Limite comparado = o da tabela de hoje.
+- **Sem participação** (`comissao_excecao`): cliente + produto (ou o cliente todo), taxa própria, início e fim.
+  Com a redução, vale a menor.
+- **Devolução e estorno de NF-e** (`athenas_devolucao`, bloco `#devolucoes` da leitura direta): negativos no mês em
+  que acontecem, com taxa e vendedor da venda original (pelo número da nota; sem ele, a última venda do produto ao
+  cliente). Estorno sem a nota nas vendas não desconta (lista "não descontam").
+- **Fechamento** (admin, em ordem, só mês terminado, sem "a decidir"): grava a foto em `comissao_mes` +
+  `comissao_linha`. Mês fechado não muda; diferença posterior (nota cancelada, nota atrasada) vira **ajuste** no
+  primeiro mês aberto, no vendedor que recebeu (troca de dono não move comissão paga). Taxa e "sem participação" só
+  mudam a partir do primeiro mês aberto. "Reabrir" só o último mês fechado.
+- **Acesso:** admin e supervisor veem tudo; supervisor decide reduções; taxa, sem participação, fechar e liberar são
+  do admin. O vendedor vê só a **própria** comissão, só de **mês fechado**, e só depois que o admin liga "Vendedor
+  vê a própria comissão" (`comissao_config`). Tudo vai para o Registro (área Comissão). Planilha: `/api/comissao/csv`.
 
 ### Registro (quem mexeu em quê)
 
@@ -361,9 +385,9 @@ Filtros por área, período e texto, mais exportação CSV.
 
 | Perfil | Vê / faz |
 |---|---|
-| `admin` | Tudo, mais Administração, Uso, Registro, **Equipe e metas** e **Preços e condições**; autoriza preço abaixo do limite |
-| `supervisor` | Os times dele; opera a fila do faturamento e edita cadastros |
-| `vendedor` | Só a própria carteira (app); edita/cancela o próprio pedido enquanto A faturar |
+| `admin` | Tudo, mais Administração, Uso, Registro, **Equipe e metas** e **Preços e condições**; autoriza preço abaixo do limite; taxas, fechamento e liberação da comissão |
+| `supervisor` | Os times dele; opera a fila do faturamento e edita cadastros; vê a comissão e decide a redução abaixo do limite |
+| `vendedor` | Só a própria carteira (app); edita/cancela o próprio pedido enquanto A faturar; a própria comissão de mês fechado, se liberada |
 | `viewer` | Leitura da empresa inteira |
 
 O escopo é aplicado no servidor em todas as consultas. A tela só esconde o que o servidor já filtrou.

@@ -104,7 +104,12 @@ ALTER TABLE pedido ADD COLUMN IF NOT EXISTS autorizacao TEXT;
 -- VENDA DIRETA (Sollis 21/12/2026): o faturamento conclui o pedido SEM número de nota; a venda entra nas análises
 -- pelo próprio pedido (preço × quantidade, data da conclusão), uma vez só
 ALTER TABLE pedido ADD COLUMN IF NOT EXISTS venda_direta BOOLEAN NOT NULL DEFAULT false;
+-- COMISSÃO (Sollis 21/12/2026): quem autoriza o preço abaixo do limite escolhe quanto a comissão dos itens abaixo
+-- do limite cai: '1/3' ou '1/2' (comissao.py aplica nas notas deste pedido)
+ALTER TABLE pedido ADD COLUMN IF NOT EXISTS comissao_reducao TEXT;
 """
+
+REDUCOES_COMISSAO = ('1/3', '1/2')
 
 
 def _d(v):
@@ -450,15 +455,19 @@ def _exigir_autorizacao(cur, pid, acao):
                          "de um administrador")
 
 
-def autorizar(conn, pid, usuario, obs=None):
-    """Administrador autoriza o preço abaixo do limite: o pedido segue para o faturamento."""
+def autorizar(conn, pid, usuario, obs=None, reducao=None):
+    """Administrador autoriza o preço abaixo do limite: o pedido segue para o faturamento. `reducao` ('1/3' ou
+    '1/2') = quanto a comissão dos itens abaixo do limite cai (obrigatória)."""
+    if reducao not in REDUCOES_COMISSAO:
+        raise ValueError('Escolha a redução da comissão: 1/3 ou 1/2')
     with conn.cursor() as cur:
         _travar(cur, pid, ABERTOS, 'autorizar')
         cur.execute("SELECT autorizacao FROM pedido WHERE id = %s", (pid,))
         if cur.fetchone()[0] != 'pendente':
             raise ValueError('Este pedido não está aguardando autorização')
-        cur.execute("UPDATE pedido SET autorizacao = 'autorizada', atualizado_em = NOW() WHERE id = %s", (pid,))
-        _evento(cur, pid, usuario, 'preco_autorizado', {'obs': (obs or '').strip()[:300] or None})
+        cur.execute("UPDATE pedido SET autorizacao = 'autorizada', comissao_reducao = %s, atualizado_em = NOW() "
+                    "WHERE id = %s", (reducao, pid))
+        _evento(cur, pid, usuario, 'preco_autorizado', {'obs': (obs or '').strip()[:300] or None, 'reducao': reducao})
     conn.commit()
 
 

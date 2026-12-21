@@ -243,8 +243,14 @@ def test_abaixo_do_limite_trava_ate_autorizar(pedido_teste):
     with pytest.raises(ValueError, match='autorização'):
         ped_mod.faturar(c, pid, '1', USUARIO)
     c.rollback()
-    ped_mod.autorizar(c, pid, USUARIO, 'ok do diretor')
+    with pytest.raises(ValueError, match='redução'):
+        ped_mod.autorizar(c, pid, USUARIO, 'sem escolher a redução')
+    c.rollback()
+    ped_mod.autorizar(c, pid, USUARIO, 'ok do diretor', '1/3')
     assert ped_mod.obter(c, pid)['autorizacao'] == 'autorizada'
+    with c.cursor() as cur:
+        cur.execute("SELECT comissao_reducao FROM pedido WHERE id = %s", (pid,))
+        assert cur.fetchone()[0] == '1/3'
     assert ped_mod.faturar(c, pid, '13350', USUARIO) == 'faturado'
     assert [e['evento'] for e in ped_mod.obter(c, pid)['eventos']][-2:] == ['preco_autorizado', 'faturado']
 
@@ -258,7 +264,8 @@ def test_so_admin_autoriza_preco(client, usuario_supervisor, usuario_admin, pedi
     assert client.post(f'/api/faturamento/pedidos/{pid}/autorizar', json={}).status_code == 403
     client.get('/logout')
     login_as(client, usuario_admin['email'], usuario_admin['senha'])
-    assert client.post(f'/api/faturamento/pedidos/{pid}/autorizar', json={}).status_code == 200
+    assert client.post(f'/api/faturamento/pedidos/{pid}/autorizar', json={}).status_code == 400   # falta a redução
+    assert client.post(f'/api/faturamento/pedidos/{pid}/autorizar', json={'reducao': '1/2'}).status_code == 200
 
 
 def test_faturar_no_painel_pede_leitura_do_erp(client, usuario_admin, pedido_teste):

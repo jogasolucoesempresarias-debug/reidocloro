@@ -1857,6 +1857,8 @@ def me():
         # Filtro Sollis × Active: só aparece com mais de uma empresa na base.
         'empresas': [{'codigo': k, 'nome': n} for k, n in sorted(_empresas_validas().items())],
         'empresa': _empresa_req(),
+        # Comissão: 'gestao' (admin/supervisor), 'vendedor' (só a própria, depois de liberada) ou None
+        'comissao': _comissao_acesso(),
     })
 
 
@@ -11405,6 +11407,7 @@ _IND_META = {'#venda': 'meta de venda (R$)', '#clientes': 'meta de clientes', '#
 _AREAS_REG = {'precos': 'Preços', 'condicoes': 'Condições', 'regras': 'Regras comerciais', 'usuarios': 'Usuários',
               'cadastro': 'Cadastro de cliente', 'vendedor': 'Vendedor do cliente', 'pedidos': 'Pedidos',
               'contatos': 'Contatos e retornos', 'equipe': 'Equipe de vendas', 'metas': 'Metas do mês',
+              'custo': 'Custo dos produtos', 'comissao': 'Comissão',
               'acessos': 'Acessos', 'acoes': 'Ações no sistema'}
 
 
@@ -11481,7 +11484,7 @@ def api_admin_registro():
     }
     quais = {'acessos': ['acessos'], 'acoes': ['acoes'], 'cadastro': ['cadastro'], 'vendedor': ['vendedor'],
              'pedidos': ['pedidos'], 'contatos': ['contatos'], 'equipe': ['equipe'], 'metas': ['metas']}.get(area) or \
-        (['alteracao'] if area in ('precos', 'condicoes', 'regras', 'usuarios') else
+        (['alteracao'] if area in ('precos', 'condicoes', 'regras', 'usuarios', 'custo', 'comissao') else
          ['alteracao', 'cadastro', 'vendedor', 'pedidos', 'contatos', 'equipe', 'metas'])
     linhas = []
     c = _db_app()
@@ -11517,7 +11520,7 @@ def api_admin_registro():
             vnomes = {k: (v or {}).get('nome') for k, v in (_carregar_vendedores_map() or {}).items()}
         except Exception as e:  # noqa: BLE001
             print(f"[registro] nomes de vendedor: {e}")
-    if area in ('precos', 'condicoes', 'regras', 'usuarios'):
+    if area in ('precos', 'condicoes', 'regras', 'usuarios', 'custo', 'comissao'):
         linhas = [r for r in linhas if r[2] == area]
     # nome do cliente (cadastro, vendedor e contatos guardam só o código)
     cods = {r[8] for r in linhas if r[8] is not None}
@@ -11621,6 +11624,345 @@ def api_admin_alteracoes():
     finally:
         c.close()
     return jsonify({'ok': True, 'alteracoes': rows})
+
+
+# ══════════════════════════ Comissão de vendas (/comissao) ══════════════════════════
+# Regras em comissao.py. Admin e supervisor veem tudo e decidem a redução do item abaixo do limite; só o admin
+# mexe em taxa, "sem participação", fecha/reabre o mês e libera a visão do vendedor. O vendedor vê só a PRÓPRIA
+# comissão, só de mês fechado, e só depois de liberada (comissao_config.vendedor_ve).
+import comissao as comis_mod
+
+_COMIS_LIB = {'em': 0.0, 'v': False}
+
+
+def _comissao_liberada():
+    if time.time() - _COMIS_LIB['em'] < 60:
+        return _COMIS_LIB['v']
+    c = _db_app()
+    try:
+        v = comis_mod.config(c)['vendedor_ve']
+    except Exception as e:  # noqa: BLE001
+        print(f"[comissao] config: {e}")
+        v = False
+    finally:
+        c.close()
+    _COMIS_LIB.update(em=time.time(), v=v)
+    return v
+
+
+def _comissao_acesso():
+    """'gestao' (admin/supervisor), 'vendedor' (só a própria, depois de liberada) ou None."""
+    role = session.get('role')
+    if role in ('admin', 'supervisor'):
+        return 'gestao'
+    if role == 'vendedor' and session.get('codusur') is not None and _comissao_liberada():
+        return 'vendedor'
+    return None
+
+
+def _comis_json(v):
+    from decimal import Decimal as _Dec
+    from datetime import date as _date
+    if isinstance(v, dict):
+        return {k: _comis_json(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_comis_json(x) for x in v]
+    if isinstance(v, _Dec):
+        return float(v)
+    if isinstance(v, (datetime, _date)):
+        return v.isoformat()
+    return v
+
+
+def _comis_nomes(ac):
+    with ac.cursor() as cur:
+        cur.execute("SELECT codusur, nome FROM pcusuari")
+        vend = {cu: (n or '').strip().title() or f'Vendedor {cu}' for cu, n in cur.fetchall()}
+        cur.execute("SELECT to_regclass('pcdepto') IS NOT NULL")
+        deptos = {}
+        if cur.fetchone()[0]:
+            cur.execute("SELECT codepto, descricao FROM pcdepto")
+            deptos = dict(cur.fetchall())
+    return vend, deptos
+
+
+def _comis_erro(e, c=None):
+    if c is not None:
+        c.rollback()
+    return jsonify({'ok': False, 'error': str(e)}), (404 if isinstance(e, LookupError) else 400)
+
+
+@app.route('/comissao')
+@login_required
+def comissao_page():
+    if not _comissao_acesso():
+        return redirect('/')
+    return send_from_directory('.', 'comissao.html')
+
+
+def _comissao_mes_padrao(acesso, fechados):
+    hoje = datetime.now().date()
+    if acesso == 'vendedor':
+        return fechados[-1]['mes'] if fechados else None
+    pa = comis_mod.primeiro_aberto(fechados)
+    atual = hoje.replace(day=1)
+    return min(pa, atual) if pa else atual
+
+
+def _comissao_dados(mes_txt):
+    """(acesso, mes, resultado calculado, resumo, vendedores, deptos) — None no resultado = vendedor em mês aberto."""
+    acesso = _comissao_acesso()
+    c = _db_app()
+    try:
+        fechados = comis_mod.meses_fechados(c)
+        mes = comis_mod.mes_de(mes_txt) if mes_txt else _comissao_mes_padrao(acesso, fechados)
+        with provider_sql.analytics_conn() as ac:
+            vend, deptos = _comis_nomes(ac)
+            if mes is None or (acesso == 'vendedor' and not any(f['mes'] == mes for f in fechados)):
+                return acesso, mes, None, None, vend, deptos, fechados
+            res = comis_mod.calcular(ac, c, mes)
+    finally:
+        c.close()
+    r = comis_mod.resumo(res, vend, session.get('codusur') if acesso == 'vendedor' else None)
+    return acesso, mes, res, r, vend, deptos, fechados
+
+
+@app.route('/api/comissao')
+@login_required
+def api_comissao():
+    acesso = _comissao_acesso()
+    if not acesso:
+        return jsonify({'ok': False, 'error': 'Sem acesso à comissão'}), 403
+    try:
+        acesso, mes, res, r, vend, deptos, fechados = _comissao_dados(request.args.get('mes'))
+    except ValueError as e:
+        return _comis_erro(e)
+    admin = session.get('role') == 'admin'
+    pa = comis_mod.primeiro_aberto(fechados)
+    base = {'ok': True, 'acesso': acesso, 'admin': admin, 'mes': mes.strftime('%Y-%m') if mes else None,
+            'fechados': [f['mes'].strftime('%Y-%m') for f in fechados],
+            'primeiro_aberto': pa.strftime('%Y-%m') if pa else None,
+            'reducoes': comis_mod.ROTULO_REDUCAO, 'tipos': comis_mod.TIPOS}
+    if res is None:
+        return jsonify({**base, 'aguardando': True, 'linhas': [], 'vendedores': [], 'totais': None})
+    hoje = datetime.now().date()
+    fech = res['fechado']
+    for ln in r['linhas']:
+        ln['vendedor'] = vend.get(ln.get('codusur')) or (f"Vendedor {ln['codusur']}" if ln.get('codusur') else '—')
+        ln['categoria'] = deptos.get(ln.get('codepto')) or ''
+        ln['ajuste'] = ln['ref_mes'] != res['mes']
+    pode = {'decidir': acesso == 'gestao' and not fech,
+            'fechar': admin and not fech and comis_mod.fim_do_mes(mes) < hoje and (pa is None or mes == pa),
+            'reabrir': admin and bool(fech) and fechados[-1]['mes'] == mes}
+    extra = {}
+    if acesso == 'gestao':
+        extra['fora'] = [{**f, 'vendedor': None, 'categoria': ''} for f in res['fora']]
+        c = _db_app()
+        try:
+            extra['config'] = comis_mod.config(c)
+        finally:
+            c.close()
+    return jsonify(_comis_json({**base, **extra, 'aguardando': False, 'pode': pode,
+                                'fechado': {'em': fech['fechado_em'], 'por': fech['usuario_nome'], 'total': fech['total']}
+                                if fech else None,
+                                'totais': r['totais'], 'vendedores': r['vendedores'], 'linhas': r['linhas']}))
+
+
+@app.route('/api/comissao/csv')
+@login_required
+def api_comissao_csv():
+    """O mês em planilha (CSV com ; para o Excel)."""
+    if not _comissao_acesso():
+        return jsonify({'ok': False, 'error': 'Sem acesso à comissão'}), 403
+    try:
+        acesso, mes, res, r, vend, deptos, _f = _comissao_dados(request.args.get('mes'))
+    except ValueError as e:
+        return _comis_erro(e)
+    if res is None:
+        return jsonify({'ok': False, 'error': 'Mês ainda não fechado'}), 404
+
+    def num(v, casas=2):
+        return '' if v is None else f'{float(v):.{casas}f}'.replace('.', ',')
+    linhas = ['Mês;Tipo;Data;Nota;Empresa;Cliente;Produto;Categoria;Vendedor;Base (R$);Taxa (%);Redução;'
+              '% aplicado;Comissão (R$);Observação']
+    for ln in sorted(r['linhas'], key=lambda x: (vend.get(x.get('codusur')) or '', str(x.get('dia') or ''))):
+        cel = [mes.strftime('%m/%Y'), comis_mod.TIPOS.get(ln['tipo'], ln['tipo']),
+               ln['dia'].strftime('%d/%m/%Y') if ln.get('dia') else '', str(ln.get('numnota') or ''),
+               str(ln.get('codfilial') or ''), ln.get('cliente') or '', ln.get('produto') or '',
+               deptos.get(ln.get('codepto')) or '', vend.get(ln.get('codusur')) or '', num(ln.get('base')),
+               num(ln.get('taxa'), 3), comis_mod.ROTULO_REDUCAO.get(ln.get('reducao') or '', '') if ln.get('reducao') else '',
+               num(ln.get('pct'), 4), num(ln.get('comissao')), ln.get('obs') or '']
+        linhas.append(';'.join(str(x).replace(';', ',').replace('\n', ' ') for x in cel))
+    corpo = '\ufeff' + '\r\n'.join(linhas) + '\r\n'
+    return Response(corpo, mimetype='text/csv; charset=utf-8',
+                    headers={'Content-Disposition': f'attachment; filename=comissao_{mes:%Y-%m}.csv'})
+
+
+@app.route('/api/comissao/reducao', methods=['POST'])
+@login_required
+def api_comissao_reducao():
+    if _comissao_acesso() != 'gestao':
+        return jsonify({'ok': False, 'error': 'Só administrador ou supervisor decidem a redução'}), 403
+    b = request.get_json() or {}
+    c = _db_app()
+    try:
+        comis_mod.decidir_reducao(c, b.get('mes'), str(b.get('chave') or ''), b.get('codprod'), b.get('reducao'),
+                                  _usuario_evento(), b.get('descricao'))
+    except (ValueError, LookupError, TypeError) as e:
+        return _comis_erro(e, c)
+    finally:
+        c.close()
+    return jsonify({'ok': True})
+
+
+@app.route('/api/comissao/fechar', methods=['POST'])
+@admin_required
+def api_comissao_fechar():
+    b = request.get_json() or {}
+    c = _db_app()
+    try:
+        with provider_sql.analytics_conn() as ac:
+            total = comis_mod.fechar(ac, c, b.get('mes'), _usuario_evento())
+    except (ValueError, LookupError) as e:
+        return _comis_erro(e, c)
+    finally:
+        c.close()
+    return jsonify({'ok': True, 'total': float(total)})
+
+
+@app.route('/api/comissao/reabrir', methods=['POST'])
+@admin_required
+def api_comissao_reabrir():
+    b = request.get_json() or {}
+    c = _db_app()
+    try:
+        comis_mod.reabrir(c, b.get('mes'), _usuario_evento(), (b.get('motivo') or '').strip()[:300] or None)
+    except (ValueError, LookupError) as e:
+        return _comis_erro(e, c)
+    finally:
+        c.close()
+    return jsonify({'ok': True})
+
+
+@app.route('/api/comissao/taxas', methods=['GET', 'POST'])
+@login_required
+def api_comissao_taxas():
+    if _comissao_acesso() != 'gestao':
+        return jsonify({'ok': False, 'error': 'Sem acesso'}), 403
+    if request.method == 'POST' and session.get('role') != 'admin':
+        return jsonify({'ok': False, 'error': 'Só administrador muda a taxa'}), 403
+    with provider_sql.analytics_conn() as ac:
+        _v, deptos = _comis_nomes(ac)
+    c = _db_app()
+    try:
+        if request.method == 'POST':
+            b = request.get_json() or {}
+            try:
+                cd = int(b.get('codepto'))
+                comis_mod.salvar_taxa(c, cd, b.get('pct'), b.get('desde'), _usuario_evento(),
+                                      (b.get('motivo') or '').strip()[:300] or None, deptos.get(cd))
+            except (ValueError, TypeError) as e:
+                return _comis_erro(e, c)
+        rows = comis_mod.listar_taxas(c, deptos)
+    finally:
+        c.close()
+    return jsonify(_comis_json({'ok': True, 'taxas': rows}))
+
+
+@app.route('/api/comissao/taxas/<int:tid>/excluir', methods=['POST'])
+@admin_required
+def api_comissao_taxa_excluir(tid):
+    b = request.get_json() or {}
+    c = _db_app()
+    try:
+        comis_mod.excluir_taxa(c, tid, _usuario_evento(), (b.get('motivo') or '').strip()[:300] or None)
+    except (ValueError, LookupError) as e:
+        return _comis_erro(e, c)
+    finally:
+        c.close()
+    return jsonify({'ok': True})
+
+
+@app.route('/api/comissao/excecoes', methods=['GET', 'POST'])
+@login_required
+def api_comissao_excecoes():
+    if _comissao_acesso() != 'gestao':
+        return jsonify({'ok': False, 'error': 'Sem acesso'}), 403
+    c = _db_app()
+    try:
+        if request.method == 'POST':
+            if session.get('role') != 'admin':
+                return jsonify({'ok': False, 'error': 'Só administrador cadastra "sem participação"'}), 403
+            try:
+                comis_mod.salvar_excecao(c, request.get_json() or {}, _usuario_evento())
+            except (ValueError, TypeError) as e:
+                return _comis_erro(e, c)
+        rows = comis_mod.listar_excecoes(c)
+    finally:
+        c.close()
+    return jsonify(_comis_json({'ok': True, 'excecoes': rows}))
+
+
+@app.route('/api/comissao/excecoes/<int:eid>/encerrar', methods=['POST'])
+@admin_required
+def api_comissao_excecao_encerrar(eid):
+    """{ate: 'AAAA-MM-DD'} põe o fim; {ate: null} exclui (só se ainda não valeu em mês fechado)."""
+    b = request.get_json() or {}
+    c = _db_app()
+    try:
+        comis_mod.encerrar_excecao(c, eid, b.get('ate') or None, _usuario_evento(),
+                                   (b.get('motivo') or '').strip()[:300] or None)
+    except (ValueError, LookupError) as e:
+        return _comis_erro(e, c)
+    finally:
+        c.close()
+    return jsonify({'ok': True})
+
+
+@app.route('/api/comissao/config', methods=['POST'])
+@admin_required
+def api_comissao_config():
+    b = request.get_json() or {}
+    c = _db_app()
+    try:
+        comis_mod.salvar_config(c, bool(b.get('vendedor_ve')), _usuario_evento())
+    finally:
+        c.close()
+    _COMIS_LIB['em'] = 0.0
+    return jsonify({'ok': True})
+
+
+@app.route('/api/comissao/busca')
+@login_required
+def api_comissao_busca():
+    """Cliente ou produto para o "sem participação": ?tipo=cliente|produto&q= (nome, código ou CNPJ; sem acento)."""
+    if _comissao_acesso() != 'gestao':
+        return jsonify({'ok': False, 'error': 'Sem acesso'}), 403
+    import unicodedata
+
+    def norm(x):
+        return ''.join(ch for ch in unicodedata.normalize('NFD', str(x or '').lower()) if unicodedata.category(ch) != 'Mn')
+    q = norm(request.args.get('q')).strip()
+    if len(q) < 2:
+        return jsonify({'ok': True, 'itens': []})
+    dig = ''.join(ch for ch in q if ch.isdigit())
+    with provider_sql.analytics_conn() as ac, ac.cursor() as cur:
+        if request.args.get('tipo') == 'produto':
+            cur.execute("SELECT codprod, descricao, '' FROM pcprodut")
+        else:
+            cur.execute("SELECT to_regclass('athenas_cliente') IS NOT NULL")
+            if cur.fetchone()[0]:      # o CNPJ fica no cadastro do ERP
+                cur.execute("""SELECT c.codcli, coalesce(nullif(trim(c.fantasia), ''), c.cliente),
+                                      coalesce(c.cliente, '') || ' ' || coalesce(string_agg(a.cnpj, ' '), '')
+                               FROM pcclient c LEFT JOIN athenas_cliente a ON a.codcli = c.codcli
+                               GROUP BY c.codcli, c.fantasia, c.cliente""")
+            else:
+                cur.execute("SELECT codcli, coalesce(nullif(trim(fantasia), ''), cliente), coalesce(cliente, '') FROM pcclient")
+        linhas = cur.fetchall()
+    itens = [{'codigo': a, 'nome': b} for a, b, extra in linhas
+             if q in norm(b) or q in norm(extra) or (dig and (str(a) == dig or (len(dig) >= 8 and dig in (extra or ''))))]
+    itens.sort(key=lambda x: (not norm(x['nome']).startswith(q), norm(x['nome'])))
+    return jsonify({'ok': True, 'itens': itens[:20]})
 
 
 # ══════════════════════════ Metas por produto (/metas) ══════════════════════════
@@ -13229,7 +13571,7 @@ def api_faturamento_autorizar(pid):
     if session.get('role') != 'admin':
         return jsonify({'ok': False, 'error': 'Só um administrador autoriza preço abaixo do limite'}), 403
     body = request.get_json() or {}
-    return _acao_fila(pid, lambda c: ped_mod.autorizar(c, pid, _usuario_evento(), body.get('obs')))
+    return _acao_fila(pid, lambda c: ped_mod.autorizar(c, pid, _usuario_evento(), body.get('obs'), body.get('reducao')))
 
 
 @app.route('/api/faturamento/pedidos/<int:pid>/devolver', methods=['POST'])

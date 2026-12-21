@@ -221,7 +221,7 @@ function desenhar() {
       alteracao_solicitada: 'Vendedor pediu alteração: ' + (d.mensagem || ''), alteracao_resolvida: 'Alteração resolvida' + (d.resposta ? ': ' + d.resposta : ''),
       reaberto: 'Reaberto (estava ' + (ROT[d.estava] || d.estava) + ')', cliente_vinculado: 'Cliente vinculado: ' + (d.cliente || ''),
       autorizacao_pedida: 'Preço abaixo do limite de comissão: ' + (d.itens || []).map(i => i.descricao + ' ' + brl(i.preco_unit) + ' (limite ' + brl(i.limite) + ')').join(', '),
-      preco_autorizado: 'Preço autorizado' + (d.obs ? ': ' + d.obs : '')}[ev.evento] || ev.evento;
+      preco_autorizado: 'Preço autorizado' + (d.reducao ? ' · comissão reduzida em ' + d.reducao : '') + (d.obs ? ': ' + d.obs : '')}[ev.evento] || ev.evento;
     return `<div class="ev"><span class="dim">${hora(ev.quando)}</span> · ${esc(txt)}${ev.usuario_nome ? ' <span class="dim">— ' + esc(ev.usuario_nome) + '</span>' : ''}</div>`;
   }).join('');
   document.getElementById('gaveta').innerHTML = `
@@ -263,7 +263,9 @@ function desenhar() {
         ? ((p.eventos || []).filter(e => e.evento === 'autorizacao_pedida').pop().detalhe.itens || []).map(i => i.descricao + ' a ' + brl(i.preco_unit) + ' (limite ' + brl(i.limite) + ')').join(' · ')
         : 'Há item abaixo do limite.')}</div>
       <div class="dim" style="margin:6px 0">Só vende com autorização da diretoria (a comissão do vendedor é reduzida). Enquanto não for autorizado, o pedido não pode ser faturado.</div>
-      ${estado.podeAutorizar ? `<div class="linha"><input type="text" id="obsAut" placeholder="Observação (opcional)" style="flex:1">
+      ${estado.podeAutorizar ? `<div class="linha"><select id="redAut" title="Quanto a comissão dos itens abaixo do limite cai">
+          <option value="">Comissão reduzida em…</option><option value="1/3">1/3</option><option value="1/2">1/2</option></select>
+        <input type="text" id="obsAut" placeholder="Observação (opcional)" style="flex:1">
         <button class="btn pri" onclick="autorizar()">Autorizar preço</button></div>`
         : '<div class="dim">Aguardando um administrador autorizar.</div>'}
       <div class="erro" id="erroAut"></div></div>` : ''}
@@ -383,8 +385,10 @@ function vendaDireta() {
   acao(`/api/faturamento/pedidos/${estado.ped.id}/venda-direta`);
 }
 function autorizar() {
-  if (!confirm('Autorizar o preço abaixo do limite de comissão do pedido #' + estado.ped.id + '?')) return;
-  acao(`/api/faturamento/pedidos/${estado.ped.id}/autorizar`, {obs: (document.getElementById('obsAut') || {}).value || ''});
+  const red = (document.getElementById('redAut') || {}).value || '';
+  if (!red) { document.getElementById('erroAut').textContent = 'Escolha quanto a comissão cai: 1/3 ou 1/2.'; return; }
+  if (!confirm('Autorizar o preço abaixo do limite do pedido #' + estado.ped.id + ', com a comissão dos itens abaixo do limite reduzida em ' + red + '?')) return;
+  acao(`/api/faturamento/pedidos/${estado.ped.id}/autorizar`, {obs: (document.getElementById('obsAut') || {}).value || '', reducao: red});
 }
 function devolver() { acao(`/api/faturamento/pedidos/${estado.ped.id}/devolver`); }
 function cancelarFaturamento() {
