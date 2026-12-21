@@ -3268,6 +3268,27 @@ def _com_classe_abc(clientes):
     return clientes
 
 
+_DIV_COMP = {'em': 0.0, 'dados': {}}
+
+
+def _divisoes_compartilhadas():
+    """{codcli: {codepto: codusur}} da regra "vendedor por linha de produto" (banco do app), lida a cada 60 s."""
+    import time
+    if time.time() - _DIV_COMP['em'] < 60:
+        return _DIV_COMP['dados']
+    try:
+        c = get_db()
+        try:
+            dados = regras_mod.regras(c)['divisoes']
+        finally:
+            c.close()
+    except Exception as e:  # noqa: BLE001
+        print(f"[carteira] regras por divisão: {e}")
+        dados = _DIV_COMP['dados']
+    _DIV_COMP.update(em=time.time(), dados=dados)
+    return dados
+
+
 def _carteira_no_escopo():
     """Carteira GLOBAL recortada pelo escopo de CADASTRO do usuário logado (CODUSUR1).
     É a ÚNICA porta que os endpoints devem usar — garante o isolamento em Python:
@@ -3283,7 +3304,27 @@ def _carteira_no_escopo():
     codusur = session.get('codusur')
     if codusur is not None:
         meus = set(_meus_codusur())
-        return [c for c in clientes if c.get('codusur') in meus]
+        proprios = [c for c in clientes if c.get('codusur') in meus]
+        # CARTEIRA COMPARTILHADA por linha de produto (Sollis 16/12/2026): o cliente de outro dono cuja venda de uma
+        # divisão é deste vendedor (regra "vendedor por linha de produto" em Cadastros) entra na carteira dele,
+        # marcado — ele vê e tira pedido; nas análises, a venda dele é só a da divisão (as linhas já vêm com o codusur)
+        por_div = _divisoes_compartilhadas()
+        if not por_div:
+            return proprios
+        extra = []
+        for c in clientes:
+            divs = [dp for dp, cu in por_div.get(c.get('codcli'), {}).items() if cu in meus]
+            if divs and c.get('codusur') not in meus:
+                extra.append((c, divs))
+        if not extra:
+            return proprios
+        try:
+            nomes = (_carregar_deptos_map() or {}).get('deptos', {})
+        except Exception as e:  # noqa: BLE001
+            print(f"[carteira] nomes das divisões: {e}")
+            nomes = {}
+        return proprios + [{**c, 'compartilhado_divisao': sorted(nomes.get(str(dp)) or f'Divisão {dp}' for dp in divs)}
+                           for c, divs in extra]
     sups = set(_session_supervisores())
     if sups:
         return [c for c in clientes if c.get('codsupervisor') in sups]
@@ -7120,6 +7161,16 @@ SUMMARIZECOLUMNS(
     return mapa
 
 
+def _vendedor_do_filtro():
+    """?codusur= do filtro de vendedor (tela Categorias). Vendedor logado não usa: o escopo dele já é a carteira."""
+    if _eh_vendedor():
+        return None
+    try:
+        return int(request.args['codusur']) if request.args.get('codusur') else None
+    except ValueError:
+        return None
+
+
 @app.route('/api/categorias')
 @login_required
 def api_categorias():
@@ -7128,7 +7179,9 @@ def api_categorias():
     """
     sup = _supervisores_filtro()
     periodo = _periodo_req('12m')
-    key = cache_key_for_user('categorias:ranking:v1', {'supervisor': _sup_cache_key(sup), 'periodo': periodo})
+    so_vend = _vendedor_do_filtro()
+    key = cache_key_for_user('categorias:ranking:v2', {'supervisor': _sup_cache_key(sup), 'periodo': periodo,
+                                                       'codusur': so_vend})
     cached = _cache_get(key)
     if cached:
         return jsonify(cached)
@@ -7137,7 +7190,8 @@ def api_categorias():
         cod = None
         if session.get('role') not in ('admin', 'viewer'):
             cod = {c['codcli'] for c in _carteira_no_escopo() if c.get('codcli') is not None}
-        rows = provider_sql.categorias_dados({'role': 'admin'}, codclis=cod, periodo=periodo)
+        rows = provider_sql.categorias_dados({'role': 'admin'}, codclis=cod, periodo=periodo,
+                                             codusurs=[so_vend] if so_vend is not None else None)
     else:
         # Carteira por CADASTRO: admin agrega tudo (+ override ?supervisor= do dashboard);
         # supervisor/vendedor restringem aos codclis do cadastro (sem RBAC de venda).
@@ -7207,13 +7261,17 @@ def api_categoria_clientes(codepto):
         limit = 50
 
     sup = _supervisores_filtro()
-    key = cache_key_for_user(f'categoria:clientes:{codepto}', {'limit': limit, 'supervisor': _sup_cache_key(sup)})
+    so_vend = _vendedor_do_filtro()
+    periodo = _periodo_req('12m')
+    key = cache_key_for_user(f'categoria:clientes:{codepto}', {'limit': limit, 'supervisor': _sup_cache_key(sup),
+                                                                'codusur': so_vend, 'periodo': periodo})
     cached = _cache_get(key)
     if cached:
         return jsonify(cached)
 
     if CONFIG['data_source'] == 'postgres':          # modo BD: lê do banco analítico
-        rows = provider_sql.categoria_clientes(codepto, limit, _rbac_sql())
+        rows = provider_sql.categoria_clientes(codepto, limit, _rbac_sql(), periodo=periodo,
+                                               codusurs=[so_vend] if so_vend is not None else None)
         vmap = _carregar_vendedores_map() or {}
         for r in rows:   # nome do vendedor no lugar de "RCA <código>"
             r['VENDEDOR'] = (vmap.get(str(r.get('CODUSUR'))) or {}).get('nome')
@@ -10956,6 +11014,7 @@ def _start_scheduler():
 # ficha reaproveitam as rotas do Comercial (proximo-pedido, carteira, plano); aqui ficam o catálogo,
 # as sugestões por cliente e o pedido. O preço é SEMPRE recalculado no servidor (pedido.calcular).
 import pedido as ped_mod
+import vinculo_nf
 import comercial_admin as com_mod
 
 APP_VENDAS_NOME = os.getenv('APP_VENDAS_NOME', 'JOGA Vendas')
@@ -11316,7 +11375,7 @@ _EVENTOS_PEDIDO = {'enviado': 'Enviado para o faturamento', 'faturado': 'Faturad
                    'faturamento_cancelado': 'Nota cancelada (voltou para a fila)', 'reativado': 'Pedido reativado',
                    'editado': 'Pedido alterado', 'alteracao_solicitada': 'Vendedor pediu alteração',
                    'alteracao_resolvida': 'Alteração resolvida pelo faturamento', 'cliente_vinculado': 'Cliente ligado ao ERP',
-                   'reaberto': 'Pedido reaberto'}
+                   'reaberto': 'Pedido reaberto', 'venda_direta': 'Concluído como venda direta (sem nota)'}
 _DET_ROT = {'total': 'total', 'nf': 'NF', 'motivo': 'motivo', 'itens': 'itens', 'codcli': 'cliente', 'texto': 'pedido'}
 
 
@@ -11499,6 +11558,57 @@ def api_admin_registro():
     out.sort(key=lambda r: r['quando'] or '', reverse=True)
     return jsonify({'ok': True, 'de': de.isoformat(), 'ate': ate.isoformat(), 'areas': _AREAS_REG,
                     'registros': out[:lim], 'total': len(out)})
+
+
+def _empresas_nomes():
+    return {int(e['codigo']): e['nome'] for e in _vendas_config()['empresas']}
+
+
+@app.route('/api/admin/custos', methods=['GET', 'POST'])
+@admin_required
+def api_admin_custos():
+    """Custo por produto (aba Custo de /admin/comercial). POST {codprod, empresa ('' = as duas), custo, desde, motivo}.
+    Ao salvar, pede a leitura do ERP: a carga refaz as vendas com o custo novo (vlcustofin) em 1 a 2 min."""
+    emps = _empresas_nomes()
+    with provider_sql.analytics_conn() as ac:
+        cat = {p['codprod']: p for p in ped_mod.catalogo(ac, {})}
+    c = _db_app()
+    try:
+        if request.method == 'POST':
+            body = request.get_json() or {}
+            try:
+                cod = int(body.get('codprod'))
+            except (TypeError, ValueError):
+                return jsonify({'ok': False, 'error': 'Produto inválido'}), 400
+            try:
+                mudou = com_mod.salvar_custo(c, cod, body.get('empresa'), body.get('custo'), body.get('desde'),
+                                             _usuario_evento(), body.get('motivo'),
+                                             descricao=(cat.get(cod) or {}).get('descricao'), empresas=emps)
+            except ValueError as e:
+                c.rollback()
+                return jsonify({'ok': False, 'error': str(e)}), 400
+            if mudou:
+                _pedir_leitura_erp()
+        rows = com_mod.listar_custos(c, com_mod.listar_precos(c, cat), emps)
+    finally:
+        c.close()
+    return jsonify({'ok': True, 'produtos': rows, 'empresas': [{'codigo': k, 'nome': v} for k, v in emps.items()]})
+
+
+@app.route('/api/admin/custos/<int:cid>/excluir', methods=['POST'])
+@admin_required
+def api_admin_custo_excluir(cid):
+    body = request.get_json() or {}
+    c = _db_app()
+    try:
+        com_mod.excluir_custo(c, cid, _usuario_evento(), body.get('motivo'), empresas=_empresas_nomes())
+    except LookupError as e:
+        c.rollback()
+        return jsonify({'ok': False, 'error': str(e)}), 404
+    finally:
+        c.close()
+    _pedir_leitura_erp()
+    return jsonify({'ok': True})
 
 
 @app.route('/api/admin/alteracoes')
@@ -12952,6 +13062,15 @@ def api_pedidos_analise():
                             q=(request.args.get('q') or '').strip() or None)
     finally:
         c.close()
+    # "Faturado" da reunião semanal: a venda das análises no MESMO período e filtros (notas do ERP + venda direta +
+    # NFS-e), ao lado do "A faturar" (saldo dos pedidos). Vendedor da venda = dono do cliente
+    try:
+        cods = meus if meus is not None else ([cu] if cu is not None else None)
+        v, n = provider_sql.venda_no_periodo(d0, min(d1, hoje), cods, int(emp) if emp and emp.isdigit() else None)
+        r['kpis']['faturado_periodo'], r['kpis']['notas_periodo'] = round(v, 2), n
+    except Exception as e:  # noqa: BLE001
+        print(f"[pedidos] faturado no período: {e}")
+        r['kpis']['faturado_periodo'] = None
     return jsonify({'ok': True, 'periodo': periodo, 'de': d0.isoformat(), 'ate': d1.isoformat(), **r,
                     'meus': meus,   # vendedor: os códigos que ele enxerga (o filtro de vendedor da tela se ajusta)
                     'pode_ver_fila': _pode_ver_fila(), 'pode_tirar': session.get('role') != 'viewer'})
@@ -13019,6 +13138,7 @@ def api_faturamento_pedido(pid):
     if not ped:
         return jsonify({'ok': False, 'error': 'Pedido não encontrado'}), 404
     ped['notas_sugeridas'] = _notas_athenas_para([ped]).get(pid, []) if ped['status'] in ('a_faturar', 'em_faturamento') else []
+    ped['nf_canceladas_erp'] = _nfs_canceladas_no_erp(ped) if ped['status'] in ('faturado', 'parcial') and ped.get('nf') else []
     ped['pre_cadastro'] = None
     if ped.get('pre_cadastro_id'):
         c = _db_app()
@@ -13077,6 +13197,15 @@ def api_faturamento_faturar(pid):
             raise ValueError('Quantidades inválidas')
         return ped_mod.faturar(c, pid, body.get('nf'), _usuario_evento(), qtds, body.get('versao'))
     return _acao_fila(pid, fn, ler_erp=True)
+
+
+@app.route('/api/faturamento/pedidos/<int:pid>/venda-direta', methods=['POST'])
+@login_required
+def api_faturamento_venda_direta(pid):
+    """Conclui o pedido como VENDA DIRETA (sem número de nota). Pede a leitura do ERP: a carga refaz as vendas e o
+    pedido entra nas análises em 1 a 2 min (athenas._vendas_do_app)."""
+    body = request.get_json() or {}
+    return _acao_fila(pid, lambda c: ped_mod.venda_direta(c, pid, _usuario_evento(), body.get('versao')), ler_erp=True)
 
 
 @app.route('/api/faturamento/pedidos/<int:pid>/cancelar', methods=['POST'])
@@ -13196,10 +13325,31 @@ def _athenas_info():
         return None
 
 
+def _nfs_canceladas_no_erp(ped):
+    """Números da NF do pedido que o Athenas tem CANCELADOS (e nenhuma nota ativa com o mesmo número): aviso na gaveta.
+    Não desfaz nada sozinho — quem decide é o faturamento."""
+    nums = [int(''.join(ch for ch in x if ch.isdigit())) for x in str(ped.get('nf') or '').split(',')
+            if any(ch.isdigit() for ch in x)]
+    if not nums:
+        return []
+    try:
+        with provider_sql.analytics_conn() as ac, ac.cursor() as cur:
+            cur.execute("SELECT to_regclass('athenas_nota')")
+            if not cur.fetchone()[0]:
+                return []
+            cur.execute("""SELECT numero FROM athenas_nota WHERE empresa = %s AND numero = ANY(%s) AND venda
+                           GROUP BY numero HAVING bool_and(coalesce(cancelada, false))""", (int(ped['empresa']), nums))
+            return [str(r[0]) for r in cur.fetchall()]
+    except Exception as e:  # noqa: BLE001
+        print(f"[faturamento] nf canceladas: {e}")
+        return []
+
+
 def _notas_athenas_para(pedidos):
-    """Para cada pedido em aberto, as notas de venda do Athenas do MESMO cliente emitidas a partir do
-    dia do pedido e ainda não usadas por outro pedido. Ordena pela diferença de valor. Só sugere:
-    quem confirma é o faturamento."""
+    """Para cada pedido em aberto, as notas de venda do Athenas do MESMO cliente emitidas a partir do dia do pedido
+    e ainda não usadas por outro pedido: as que têm os mesmos produtos e quantidades primeiro, depois pela diferença
+    de valor. Só sugere: quem confirma é o faturamento (o que casa sem dúvida a leitura do ERP já fatura sozinha,
+    vinculo_nf.py)."""
     alvos = [p for p in pedidos if p.get('codcli') and p.get('status') in ('a_faturar', 'em_faturamento')]
     if not alvos:
         return {}
@@ -13207,38 +13357,24 @@ def _notas_athenas_para(pedidos):
         c = _db_app()
         try:
             with c.cursor() as cur:
-                cur.execute("SELECT empresa, nf FROM pedido WHERE nf IS NOT NULL")
-                usadas = {(int(emp), n.strip()) for emp, nfs in cur.fetchall() for n in nfs.split(',')}
+                usadas = vinculo_nf.notas_usadas(cur)
+                peds = vinculo_nf.pedidos_abertos(cur, ids=[p['id'] for p in alvos])
         finally:
             c.close()
+        if not peds:
+            return {}
         with provider_sql.analytics_conn() as ac, ac.cursor() as cur:
-            cur.execute("SELECT to_regclass('athenas_nota')")
-            if not cur.fetchone()[0]:
-                return {}
-            cur.execute("""SELECT n.empresa, n.numero, n.data, n.valor, n.codcli
-                           FROM athenas_nota n
-                           WHERE n.venda AND NOT n.cancelada AND n.codcli = ANY(%s)
-                             AND n.data >= %s""",
-                        ([p['codcli'] for p in alvos], min(_dia_br(p['criado_em']) for p in alvos)))
-            notas = cur.fetchall()
+            notas = vinculo_nf.carregar_notas(cur, {p['codcli'] for p in peds}, min(p['dia'] for p in peds))
     except Exception as e:  # noqa: BLE001
         print(f"[faturamento] notas athenas: {e}")
         return {}
     out = {}
-    for p in alvos:
-        dia = _dia_br(p['criado_em'])
-        cands = []
-        for emp, num, data, valor, codcli in notas:
-            if codcli != p['codcli'] or int(emp) != int(p['empresa']) or data.isoformat() < dia \
-                    or (int(emp), str(num)) in usadas:
-                continue
-            dif = float(valor) - float(p['total'] or 0)
-            cands.append({'nf': str(num), 'data': data.isoformat(), 'valor': float(valor), 'diferenca': round(dif, 2)})
-        cands.sort(key=lambda x: (abs(x['diferenca']), x['data']))
+    for p in peds:
+        cands = vinculo_nf.candidatas(p, notas, usadas)[:3]
         if cands:
-            out[p['id']] = cands[:3]
+            out[p['id']] = [{'nf': str(n['numero']), 'data': n['data'].isoformat(), 'valor': float(n['valor'] or 0),
+                             'diferenca': n['diferenca'], 'itens_iguais': n['itens_iguais']} for n in cands]
     return out
-
 
 if __name__ == '__main__':
     print("\n[JOGA Analytics] Backend iniciando...")

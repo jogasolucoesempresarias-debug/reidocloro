@@ -5,9 +5,13 @@
 - Condições comerciais: `condicao_comercial` = os prazos que o vendedor escolhe no pedido, cada um com
   desconto próprio (o "à vista −5%" vira uma condição como as outras).
 - Parâmetros: `parametro_comercial` (atacado, desconto máximo do vendedor…).
+- Custo por produto (Sollis 16/12/2026): `produto_custo`, digitado pelo admin, com data "a partir de" — mudar o custo
+  não mexe nos meses passados. Vale para as duas empresas ou só uma. A carga do ERP usa o custo vigente na data de
+  cada venda (vlcustofin); lucro e margem só aparecem nas telas com SEM_CUSTO=0.
 - Registro: `alteracao_log` (entidade, chave, campo, antes → depois, quem, quando, motivo). Nada muda
   sem deixar linha aqui.
 """
+from datetime import date
 from decimal import Decimal, InvalidOperation
 
 DDL = """
@@ -37,6 +41,18 @@ CREATE TABLE IF NOT EXISTS parametro_comercial (
     chave  TEXT PRIMARY KEY,
     valor  TEXT
 );
+CREATE TABLE IF NOT EXISTS produto_custo (
+    id           SERIAL PRIMARY KEY,
+    codprod      INTEGER NOT NULL,
+    empresa      SMALLINT,               -- NULL = as duas empresas
+    custo        NUMERIC(14,4) NOT NULL, -- R$ por unidade do produto (a mesma do pedido)
+    desde        DATE NOT NULL,
+    usuario_id   INTEGER,
+    usuario_nome TEXT,
+    motivo       TEXT,
+    em           TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_produto_custo ON produto_custo (codprod, coalesce(empresa, 0), desde);
 """
 
 # Parâmetros com rótulo, tipo e padrão (o padrão vale enquanto ninguém mudou).
@@ -293,3 +309,101 @@ def historico(conn, entidade=None, chave=None, limite=300):
                     args + [limite])
         return [{'quando': q.isoformat(), 'usuario': u, 'entidade': e, 'chave': c, 'descricao': d, 'campo': f,
                  'antes': a, 'depois': dp, 'motivo': m} for q, u, e, c, d, f, a, dp, m in cur.fetchall()]
+
+
+# ───────────── custo por produto ─────────────
+
+def _nome_emp(empresa, empresas):
+    return 'as duas empresas' if empresa is None else (empresas or {}).get(int(empresa), f'empresa {empresa}')
+
+
+def custo_vigente(linhas, codprod, empresa, dia):
+    """Custo do produto na data: a linha mais recente com `desde` <= dia; no mesmo dia, a da empresa vale mais que
+    a das duas. `linhas` = [(codprod, empresa, custo, desde)]. None = sem custo."""
+    ok = [(d, e is not None, c) for cp, e, c, d in linhas
+          if cp == codprod and d <= dia and (e is None or empresa is None or int(e) == int(empresa))]
+    return max(ok)[2] if ok else None
+
+
+def todos_custos(conn):
+    with conn.cursor() as cur:
+        cur.execute("SELECT codprod, empresa, custo, desde FROM produto_custo ORDER BY codprod, desde")
+        return cur.fetchall()
+
+
+def listar_custos(conn, produtos, empresas):
+    """Os produtos da tela de preços (`produtos` = listar_precos) com o custo de hoje (das duas e de cada empresa),
+    a margem sobre o preço de varejo e o histórico de custos."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT id, codprod, empresa, custo, desde, usuario_nome, motivo, em FROM produto_custo "
+                    "ORDER BY desde DESC, id DESC")
+        hist = {}
+        linhas = []
+        for i, cp, e, c, d, u, m, em in cur.fetchall():
+            linhas.append((cp, e, c, d))
+            hist.setdefault(cp, []).append({'id': i, 'empresa': e, 'empresa_nome': _nome_emp(e, empresas),
+                                            'custo': float(c), 'desde': d.isoformat(), 'usuario': u, 'motivo': m,
+                                            'em': em.isoformat()})
+    hoje = date.today()
+    out = []
+    for p in produtos:
+        if not p.get('na_tabela') and not hist.get(p['codprod']) and not p.get('ultima_venda'):
+            continue
+        por_emp = {str(k): (float(v) if v is not None else None)
+                   for k, v in ((k, custo_vigente(linhas, p['codprod'], k, hoje)) for k in empresas)}
+        geral = custo_vigente(linhas, p['codprod'], None, hoje)
+        ref = next((v for v in [geral, *por_emp.values()] if v is not None), None)
+        out.append({'codprod': p['codprod'], 'descricao': p['descricao'], 'grupo': p.get('grupo'), 'unidade': p.get('unidade'),
+                    'na_tabela': p.get('na_tabela'), 'ativo': p.get('ativo'), 'varejo': p.get('varejo'),
+                    'ultimo_preco': p.get('ultimo_preco'),
+                    'custo': float(geral) if geral is not None else None, 'custo_empresa': por_emp,
+                    'margem_varejo': (1 - float(ref) / p['varejo']) if ref is not None and p.get('varejo') else None,
+                    'historico': hist.get(p['codprod'], [])})
+    return out
+
+
+def salvar_custo(conn, codprod, empresa, custo, desde, usuario, motivo=None, descricao=None, empresas=None):
+    """Grava o custo a partir de `desde` (o mesmo produto/empresa/data é substituído). Vai para o registro."""
+    c = _dec(custo, 'Custo')
+    if c is None:
+        raise ValueError('Informe o custo')
+    if c <= 0:
+        raise ValueError('Custo: tem de ser maior que zero')
+    try:
+        d = date.fromisoformat(str(desde)) if desde else date.today()
+    except ValueError:
+        raise ValueError('Data "a partir de" inválida')
+    emp = int(empresa) if empresa not in (None, '', 'todas') else None
+    if emp is not None and empresas is not None and emp not in empresas:
+        raise ValueError('Empresa inválida')
+    with conn.cursor() as cur:
+        cur.execute("SELECT custo FROM produto_custo WHERE codprod = %s AND coalesce(empresa, 0) = %s AND desde = %s",
+                    (int(codprod), emp or 0, d))
+        r = cur.fetchone()
+        antes = r[0] if r else None
+        if antes is not None and Decimal(antes) == c:
+            return False
+        cur.execute("""INSERT INTO produto_custo (codprod, empresa, custo, desde, usuario_id, usuario_nome, motivo)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s)
+                       ON CONFLICT (codprod, coalesce(empresa, 0), desde) DO UPDATE SET custo = EXCLUDED.custo,
+                         usuario_id = EXCLUDED.usuario_id, usuario_nome = EXCLUDED.usuario_nome,
+                         motivo = EXCLUDED.motivo, em = NOW()""",
+                    (int(codprod), emp, c, d, usuario.get('id'), usuario.get('nome'), (motivo or '').strip()[:500] or None))
+        registrar(cur, usuario, 'custo', codprod, descricao,
+                  f'Custo ({_nome_emp(emp, empresas)}) a partir de {d:%d/%m/%Y}', antes, c, motivo)
+    conn.commit()
+    return True
+
+
+def excluir_custo(conn, cid, usuario, motivo=None, descricao=None, empresas=None):
+    """Apaga um custo lançado errado (fica no registro)."""
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM produto_custo WHERE id = %s RETURNING codprod, empresa, custo, desde", (int(cid),))
+        r = cur.fetchone()
+        if not r:
+            raise LookupError('Custo não encontrado')
+        cp, emp, c, d = r
+        registrar(cur, usuario, 'custo', cp, descricao, f'Custo ({_nome_emp(emp, empresas)}) a partir de {d:%d/%m/%Y}',
+                  c, None, motivo or 'excluído')
+    conn.commit()
+    return cp

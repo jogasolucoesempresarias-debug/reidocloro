@@ -86,6 +86,7 @@
     e as regras comerciais. Toda alteração fica no registro, com quem mudou, quando, o valor anterior e o motivo.</div>
   <div class="abas">
     <button data-aba="precos" class="on" onclick="aba('precos')">Preços dos produtos</button>
+    <button data-aba="custos" onclick="aba('custos')">Custo dos produtos</button>
     <button data-aba="condicoes" onclick="aba('condicoes')">Condições comerciais</button>
     <button data-aba="registro" onclick="aba('registro')">Registro de alterações</button>
   </div>
@@ -100,6 +101,19 @@
       <thead><tr><th>Produto</th><th class="num">Varejo</th><th class="num">Atacado</th><th class="num" title="Limite de comissão: abaixo dele o pedido precisa de autorização">Limite</th><th class="num">IPI</th><th class="num" title="Meta padrão por vendedor no mês; ajuste por vendedor e mês em Equipe e metas">Meta</th>
         <th class="num">Último praticado</th><th>Situação</th></tr></thead>
       <tbody id="tPrecos"><tr><td colspan="8" class="vazio">Carregando…</td></tr></tbody></table></div>
+  </section>
+
+  <section id="s_custos" hidden>
+    <div class="sub" style="margin-bottom:10px">Custo de cada produto, por unidade (a mesma do pedido), digitado aqui. Cada custo vale
+      <b>a partir de uma data</b>: mudar o custo não altera os meses passados. Pode valer para as duas empresas ou só para uma.
+      As vendas passam a levar o custo da data de cada nota em 1 a 2 minutos.</div>
+    <div class="linha-ctl">
+      <input type="text" id="qc" placeholder="Buscar produto ou grupo" style="flex:1;min-width:220px" autocomplete="off">
+      <select id="fcus"><option value="">Todos os produtos</option><option value="sem">Sem custo</option><option value="com">Com custo</option></select>
+    </div>
+    <div class="painel"><table>
+      <thead><tr><th>Produto</th><th class="num" id="thCustos">Custo hoje</th><th class="num">Varejo</th><th class="num" title="1 − custo ÷ preço de varejo da tabela">Margem s/ varejo</th><th>Desde</th></tr></thead>
+      <tbody id="tCustos"><tr><td colspan="5" class="vazio">Carregando…</td></tr></tbody></table></div>
   </section>
 
   <section id="s_condicoes" hidden>
@@ -120,7 +134,7 @@
   <section id="s_registro" hidden>
     <div class="linha-ctl">
       <select id="fent" onchange="carregarRegistro()"><option value="">Tudo</option><option value="preco">Preços</option>
-        <option value="condicao">Condições</option><option value="parametro">Regras</option></select>
+        <option value="condicao">Condições</option><option value="parametro">Regras</option><option value="custo">Custos</option></select>
     </div>
     <div class="painel"><table>
       <thead><tr><th>Quando</th><th>Quem</th><th>O quê</th><th>Campo</th><th>Antes</th><th>Depois</th><th>Motivo</th></tr></thead>
@@ -135,8 +149,8 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt
 const BRL = v => v == null ? '—' : Number(v).toLocaleString('pt-BR', {style: 'currency', currency: 'BRL'});
 const NUM = (v, d = 2) => v == null ? '' : Number(v).toLocaleString('pt-BR', {maximumFractionDigits: d});
 const hora = s => s ? new Date(s).toLocaleString('pt-BR', {dateStyle: 'short', timeStyle: 'short'}) : '';
-const ENT = {preco: 'Preço', condicao: 'Condição', parametro: 'Regra'};
-let PRODUTOS = [], COND = [], PARAMS = {};
+const ENT = {preco: 'Preço', condicao: 'Condição', parametro: 'Regra', custo: 'Custo'};
+let PRODUTOS = [], COND = [], PARAMS = {}, CUSTOS = [], EMPRESAS = [];
 
 async function api(url, opts) {
   const r = await fetch(url, Object.assign({credentials: 'same-origin', headers: {'Content-Type': 'application/json'}}, opts || {}));
@@ -146,8 +160,9 @@ async function api(url, opts) {
 }
 function aba(n) {
   document.querySelectorAll('.abas button').forEach(b => b.classList.toggle('on', b.dataset.aba === n));
-  ['precos', 'condicoes', 'registro'].forEach(s => document.getElementById('s_' + s).hidden = s !== n);
+  ['precos', 'custos', 'condicoes', 'registro'].forEach(s => document.getElementById('s_' + s).hidden = s !== n);
   if (n === 'registro') carregarRegistro();
+  if (n === 'custos') carregarCustos();
   if (n === 'condicoes') carregarCondicoes();
 }
 
@@ -215,6 +230,75 @@ async function salvarPreco(cod) {
 }
 function fechar() { document.getElementById('gav').classList.remove('aberta'); }
 document.addEventListener('keydown', e => { if (e.key === 'Escape') fechar(); });
+
+// ── custo dos produtos ──
+async function carregarCustos() {
+  try { const j = await api('/api/admin/custos'); CUSTOS = j.produtos; EMPRESAS = j.empresas; pintarCustos(); }
+  catch (e) { document.getElementById('tCustos').innerHTML = `<tr><td colspan="5" class="vazio">${esc(e.message)}</td></tr>`; }
+}
+function custoHoje(p) {   // texto da coluna: o das duas empresas e, se houver, o de cada uma
+  const partes = [];
+  if (p.custo != null) partes.push(BRL(p.custo));
+  EMPRESAS.forEach(e => { const v = p.custo_empresa[e.codigo]; if (v != null && v !== p.custo) partes.push(`<span class="dim">${esc(e.nome)}</span> ${BRL(v)}`); });
+  return partes.join('<br>') || '<span class="badge b-fora">sem custo</span>';
+}
+function pintarCustos() {
+  const q = document.getElementById('qc').value.trim().toLowerCase(), f = document.getElementById('fcus').value;
+  const tem = p => p.custo != null || Object.values(p.custo_empresa).some(v => v != null);
+  const l = CUSTOS.filter(p => (!q || `${p.descricao} ${p.grupo || ''}`.toLowerCase().includes(q)) && (!f || (f === 'sem') !== tem(p)));
+  let grupo, html = '';
+  for (const p of l) {
+    const g = p.na_tabela ? (p.grupo || 'Sem grupo') : 'Fora da tabela de preços';
+    if (g !== grupo) { grupo = g; html += `<tr class="grupo"><td colspan="5">${esc(g)}</td></tr>`; }
+    const ult = (p.historico || [])[0];
+    html += `<tr class="lin" onclick="abrirCusto(${p.codprod})"><td><b>${esc(p.descricao)}</b> <span class="dim">${esc(p.unidade || '')}</span></td>
+      <td class="num">${custoHoje(p)}</td><td class="num">${BRL(p.varejo)}</td>
+      <td class="num">${p.margem_varejo == null ? '—' : (p.margem_varejo * 100).toLocaleString('pt-BR', {maximumFractionDigits: 1}) + '%'}</td>
+      <td class="dim">${ult ? new Date(ult.desde + 'T12:00').toLocaleDateString('pt-BR') : ''}</td></tr>`;
+  }
+  document.getElementById('tCustos').innerHTML = html || '<tr><td colspan="5" class="vazio">Nenhum produto.</td></tr>';
+}
+document.getElementById('qc').addEventListener('input', pintarCustos);
+document.getElementById('fcus').addEventListener('change', pintarCustos);
+
+function abrirCusto(cod, msg, tipo) {
+  const p = CUSTOS.find(x => x.codprod === cod); if (!p) return;
+  document.getElementById('gav').classList.add('aberta');
+  const hoje = new Date().toISOString().slice(0, 10);
+  document.getElementById('gaveta').innerHTML = `<button class="btn-sm fechar" onclick="fechar()">Fechar</button>
+    <h3 style="font-size:1.15rem">${esc(p.descricao)}</h3><div class="dim">cód. ${p.codprod}${p.unidade ? ' · por ' + esc(p.unidade) : ''}${p.varejo != null ? ' · varejo ' + BRL(p.varejo) : ''}${p.ultimo_preco != null ? ' · último praticado ' + BRL(p.ultimo_preco) : ''}</div>
+    <div class="bloco"><h4>Informar custo</h4><form id="fc" class="grade" onsubmit="return false">
+      <div><label>Custo (R$ por ${esc(p.unidade || 'unidade')})</label><input name="custo" inputmode="decimal" placeholder="ex.: 12,50"></div>
+      <div><label>Vale a partir de</label><input name="desde" type="date" value="${hoje}"></div>
+      <div class="inteira"><label>Empresa</label><select name="empresa"><option value="">As duas empresas</option>
+        ${EMPRESAS.map(e => `<option value="${e.codigo}">Só ${esc(e.nome)}</option>`).join('')}</select></div>
+      <div class="inteira"><label>Motivo (opcional, vai para o registro)</label><input name="motivo" placeholder="Ex.: reajuste do fornecedor"></div>
+    </form>
+    <div style="margin-top:12px"><button class="btn pri" onclick="salvarCusto(${p.codprod})">Salvar custo</button></div>
+    <div class="msg ${tipo || ''}" id="mc">${esc(msg || '')}</div></div>
+    <div class="bloco"><h4>Custos deste produto</h4>${(p.historico || []).map(h => `<div class="ev" style="display:flex;justify-content:space-between;gap:10px;align-items:center">
+      <div><b>${BRL(h.custo)}</b> a partir de ${new Date(h.desde + 'T12:00').toLocaleDateString('pt-BR')} <span class="dim">· ${esc(h.empresa_nome)}${h.usuario ? ' · ' + esc(h.usuario) : ''}</span>
+        ${h.motivo ? `<div class="dim">Motivo: ${esc(h.motivo)}</div>` : ''}</div>
+      <button class="btn-sm" onclick="excluirCusto(${h.id}, ${p.codprod})">Excluir</button></div>`).join('') || '<span class="dim">Nenhum custo informado.</span>'}</div>`;
+}
+async function salvarCusto(cod) {
+  const f = document.getElementById('fc'), m = document.getElementById('mc');
+  m.className = 'msg'; m.textContent = 'Salvando…';
+  try {
+    const j = await api('/api/admin/custos', {method: 'POST', body: JSON.stringify({codprod: cod, custo: f.custo.value,
+      desde: f.desde.value, empresa: f.empresa.value, motivo: f.motivo.value})});
+    CUSTOS = j.produtos; pintarCustos();
+    abrirCusto(cod, 'Salvo — as vendas passam a levar este custo em 1 a 2 minutos.', 'ok');
+  } catch (e) { m.className = 'msg erro'; m.textContent = e.message; }
+}
+async function excluirCusto(id, cod) {
+  const motivo = prompt('Excluir este custo? Motivo (opcional):');
+  if (motivo === null) return;
+  try {
+    await api('/api/admin/custos/' + id + '/excluir', {method: 'POST', body: JSON.stringify({motivo})});
+    await carregarCustos(); abrirCusto(cod, 'Custo excluído.', 'ok');
+  } catch (e) { const m = document.getElementById('mc'); m.className = 'msg erro'; m.textContent = e.message; }
+}
 
 // ── condições e regras ──
 async function carregarCondicoes() {

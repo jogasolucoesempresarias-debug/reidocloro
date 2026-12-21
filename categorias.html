@@ -8,6 +8,7 @@
 <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0"></script>
 <script src="/static/fetch-resiliente.js"></script>
+<script src="/static/periodo.js"></script>
 <link rel="stylesheet" href="/static/tooltips.css">
 <script defer src="/static/tooltips.js"></script>
 <link rel="stylesheet" href="/static/tema.css">
@@ -70,6 +71,14 @@
   @keyframes spin { to { transform: rotate(360deg); } }
   .hidden { display: none !important; }
 
+  .filtros { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; margin-bottom: 12px; }
+  .filtros label { display: block; font-size: .66rem; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--text-dim); margin-bottom: 3px; }
+  .filtros select { background: var(--surface2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 7px 9px; font: inherit; font-size: .84rem; }
+  .matriz td.cel { cursor: pointer; } .matriz td.cel:hover { background: rgba(var(--accent-rgb), .10); }
+  .matriz tr.tot td { font-weight: 700; border-top: 2px solid var(--border); }
+  .matriz td.zero { color: var(--text-dim); }
+  .matriz th, .matriz td { padding: 7px 8px; font-size: .76rem; }
+  #cardMatriz .table-scroll { max-height: none; }
   .badge-aviso { background: rgba(var(--yellow-rgb), 0.15); color: var(--yellow); padding: 3px 8px; border-radius: 4px; font-size: 0.7rem; }
 
   /* Painel drill */
@@ -94,8 +103,12 @@
   <div class="top-bar" data-joga-header data-titulo="Categorias"></div>
   <script src="/static/joga-header.js"></script>
 
+  <div class="filtros">
+    <div id="selPeriodoC"></div>
+    <div id="boxVendC"><label>Vendedor</label><select id="fVendC"><option value="">Todos</option></select></div>
+  </div>
   <div style="margin-bottom:12px;color:var(--text-dim);font-size:0.78rem;">
-    <span class="badge-aviso">i</span> Análise por <strong>departamento de produto</strong> (33 deptos, 100% classificados). Categoria/subcategoria têm dados incompletos no ERP.
+    <span class="badge-aviso">i</span> Análise por <strong>divisão de produto</strong>. Venda de cada vendedor = a dos clientes da carteira dele (e as linhas que a regra do cliente manda para ele).
   </div>
 
   <div class="blocos">
@@ -104,7 +117,7 @@
       <div class="treemap" id="treemap"></div>
     </div>
     <div class="card-bloco">
-      <h3>Top 10 Fornecedores (12m)</h3>
+      <h3>Top 10 Fornecedores (12m, todos os vendedores)</h3>
       <div class="chart-wrap"><canvas id="chartFornecedores"></canvas></div>
     </div>
   </div>
@@ -116,8 +129,8 @@
         <thead>
           <tr>
             <th>Departamento</th>
-            <th class="num">Venda 12m</th>
-            <th class="num">Lucro 12m</th>
+            <th class="num" id="thVendaC">Venda</th>
+            <th class="num so-custo">Lucro</th>
             <th class="num">Margem %</th>
             <th class="num">Share</th>
             <th class="num">Clientes únicos</th>
@@ -127,6 +140,11 @@
         <tbody id="tbody"></tbody>
       </table>
     </div>
+  </div>
+
+  <div class="table-card" id="cardMatriz" style="margin-top:14px">
+    <div class="table-info"><span><strong>Vendedor × categoria</strong> · <span id="matrizInfo">—</span> · clique num valor para ver os clientes</span></div>
+    <div class="table-scroll"><table class="matriz"><thead id="mHead"></thead><tbody id="mBody"></tbody></table></div>
   </div>
 </div>
 
@@ -216,7 +234,7 @@ function renderTabela(cats) {
     <tr onclick="abrirDrillCategoria(${c.codepto === null ? "'null'" : c.codepto}, '${(c.nome || '').replace(/'/g, "\\'")}')">
       <td><strong>${c.nome}</strong></td>
       <td class="num">${BRL.format(c.venda)}</td>
-      <td class="num">${BRL.format(c.lucro)}</td>
+      <td class="num so-custo">${BRL.format(c.lucro)}</td>
       <td class="num">${PCT(c.margem)}</td>
       <td class="num">${PCT(c.share)}</td>
       <td class="num">${NUM.format(c.clientes_unicos)}</td>
@@ -226,8 +244,15 @@ function renderTabela(cats) {
   document.getElementById('tabela_total').textContent = NUM.format(cats.length);
 }
 
+function filtroQS() {
+  const p = new URLSearchParams({periodo: Periodo.valor('categorias')});
+  const v = document.getElementById('fVendC').value;
+  if (v) p.set('codusur', v);
+  return p;
+}
+
 async function loadCategorias() {
-  const d = await fetchJSON('/api/categorias');
+  const d = await fetchJSON('/api/categorias?' + filtroQS());
   _categorias = d.categorias || [];
   renderTreemap(_categorias);
   renderTabela(_categorias);
@@ -258,7 +283,8 @@ async function abrirDrillCategoria(codepto, nome) {
   document.getElementById('drillPanel').classList.add('open');
   document.getElementById('backdrop').classList.add('show');
   try {
-    const d = await fetchJSON(`/api/categorias/${codepto}/clientes?limit=30`);
+    const p = filtroQS(); p.set('limit', 30);
+    const d = await fetchJSON(`/api/categorias/${codepto}/clientes?` + p);
     const rows = d.rows || [];
     document.getElementById('drill_body').innerHTML = `
       <div style="margin-bottom:10px;font-size:0.78rem;color:var(--text-dim);">${rows.length} clientes</div>
@@ -286,10 +312,74 @@ function fecharDrill() {
 }
 document.addEventListener('keydown', e => { if (e.key === 'Escape') fecharDrill(); });
 
+// Vendedor × categoria (a mesma tabela da aba "Por divisão" em Vendedores): linhas = vendedores, colunas = categorias
+let _matriz = null;
+async function loadMatriz() {
+  const card = document.getElementById('cardMatriz');
+  let d;
+  try { d = await fetchJSON('/api/vendedores/divisoes?' + filtroQS()); }
+  catch (e) { card.hidden = true; return; }          // vendedor logado não vê a tabela da equipe
+  card.hidden = false; _matriz = d;
+  const divs = d.divisoes || [];
+  document.getElementById('matrizInfo').textContent = `${Periodo.rotulo('categorias')} · total ${BRL.format(d.total || 0)}`;
+  document.getElementById('mHead').innerHTML = `<tr><th>Vendedor</th>${divs.map(x => `<th class="num">${x.nome}</th>`).join('')}<th class="num">Total</th><th class="num">%</th></tr>`;
+  const cel = (cu, cd, v) => `<td class="num cel ${v ? '' : 'zero'}" onclick="drillMatriz('${cu}','${cd}')">${v ? BRL.format(v) : '—'}</td>`;
+  const linhas = (d.vendedores || []).filter(x => x.venda);
+  document.getElementById('mBody').innerHTML = linhas.map(x => `<tr><td><strong>${x.nome}</strong></td>
+      ${divs.map(c => cel(x.codusur, c.codepto, x.por[c.codepto])).join('')}
+      ${cel(x.codusur, '', x.venda)}<td class="num">${PCT(d.total ? x.venda / d.total : 0)}</td></tr>`).join('')
+    + `<tr class="tot"><td>Total</td>${divs.map(c => cel('', c.codepto, c.venda)).join('')}${cel('', '', d.total)}<td class="num">100%</td></tr>`;
+}
+
+async function drillMatriz(cu, cd) {
+  const nomeV = cu ? ((_matriz.vendedores || []).find(x => String(x.codusur) === cu) || {}).nome : 'Todos os vendedores';
+  const nomeC = cd ? ((_matriz.divisoes || []).find(x => String(x.codepto) === cd) || {}).nome : 'todas as categorias';
+  document.getElementById('drill_titulo').textContent = `${nomeV} · ${nomeC}`;
+  document.getElementById('drill_meta').textContent = Periodo.rotulo('categorias');
+  document.getElementById('drill_body').innerHTML = '<div style="color:var(--text-dim)">Carregando...</div>';
+  document.getElementById('drillPanel').classList.add('open');
+  document.getElementById('backdrop').classList.add('show');
+  const p = filtroQS(); if (cu) p.set('vendedor', cu); if (cd) p.set('divisao', cd);
+  if (!cu && document.getElementById('fVendC').value) p.set('vendedor', document.getElementById('fVendC').value);
+  try {
+    const d = await fetchJSON('/api/vendedores/divisoes/clientes?' + p);
+    const rows = d.clientes || [];
+    document.getElementById('drill_body').innerHTML = `<div style="margin-bottom:10px;font-size:0.78rem;color:var(--text-dim);">${rows.length} clientes · ${BRL.format(d.total || 0)}</div>`
+      + rows.map(r => `<div style="display:flex;justify-content:space-between;padding:8px 10px;border-bottom:1px solid var(--border);">
+          <div><div style="font-weight:600;font-size:0.84rem;">${r.cliente || ('Cliente #' + r.codcli)}</div>
+          <div style="font-size:0.72rem;color:var(--text-dim);">${r.notas} nota(s)${r.ultima ? ' · última ' + r.ultima.slice(8, 10) + '/' + r.ultima.slice(5, 7) + '/' + r.ultima.slice(2, 4) : ''}</div></div>
+          <div style="font-family:'JetBrains Mono',monospace;font-size:0.82rem;">${BRL.format(r.venda)}</div></div>`).join('');
+  } catch (e) {
+    document.getElementById('drill_body').innerHTML = '<div style="color:var(--red)">Erro: ' + e.message + '</div>';
+  }
+}
+
+async function recarregar() {
+  document.getElementById('thVendaC').textContent = 'Venda (' + Periodo.rotulo('categorias') + ')';
+  await Promise.all([loadCategorias(), loadMatriz()]);
+}
+
+async function filtrosCategorias() {
+  Periodo.montar(document.getElementById('selPeriodoC'), {
+    chave: 'categorias', padrao: '12m', opcoes: ['mes_atual', 'mes_anterior', '3m', '6m', 'ytd', '12m', 'ano_anterior', 'custom'],
+    aoMudar: recarregar,
+  });
+  try {
+    const me = await fetchJSON('/api/me');
+    if (me.role === 'vendedor') { document.getElementById('boxVendC').hidden = true; return; }
+    const vm = await fetchJSON('/api/_internal/vendedores-map');
+    const m = vm.vendedores || vm.map || vm;
+    const opts = Object.entries(m).filter(([k, v]) => v && v.nome).sort((a, b) => a[1].nome.localeCompare(b[1].nome));
+    document.getElementById('fVendC').innerHTML += opts.map(([k, v]) => `<option value="${k}">${v.nome}</option>`).join('');
+  } catch (e) { document.getElementById('boxVendC').hidden = true; }
+  document.getElementById('fVendC').onchange = recarregar;
+}
+
 async function carregar() {
   try {
-    await loadMe();
-    await Promise.all([loadCategorias(), loadFornecedores()]);
+    await filtrosCategorias();
+    document.getElementById('thVendaC').textContent = 'Venda (' + Periodo.rotulo('categorias') + ')';
+    await Promise.all([loadCategorias(), loadFornecedores(), loadMatriz()]);
     document.getElementById('loading').classList.add('hidden');
     document.getElementById('app').classList.remove('hidden');
   } catch (e) {

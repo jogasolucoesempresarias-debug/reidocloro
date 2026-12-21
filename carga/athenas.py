@@ -8,6 +8,7 @@ só para ler a cópia; o usuário do banco é o SYSDBA do próprio contêiner.
     python -I -X utf8 carga/athenas.py exportar-direto <host/porta:banco> <empresa> <pasta_saida>
     python -I -X utf8 carga/athenas.py carregar <pasta_export> <regras.json> [--aplicar]
     python -I -X utf8 carga/athenas.py vender      # refaz vínculo + venda pelo ERP com o que já está carregado
+    python -I -X utf8 carga/athenas.py conferir    # leitura sem novidade: registra a conferência e fatura pedidos pela nota
 
 `exportar-direto` (15/12/2026) lê o banco em uso pela rede, com usuário próprio de leitura (FB_USUARIO/FB_SENHA) e
 SEMPRE em transação somente leitura: menos de 1 min, contra ~3h30 da cópia do arquivo. Gera os mesmos arquivos.
@@ -288,14 +289,18 @@ def vincular(notas, itens, clientes, produtos, cur):
         cod = escolher(total, [clientes[k] for k in chaves])
         for k in chaves:
             clientes[k]['codcli'] = cod
-    # cliente que nasceu de pré-cadastro do app ganhou código pelo DOCUMENTO (sincronia_clientes):
-    # mantém o mesmo código em toda carga
+    # o código gravado para o DOCUMENTO (doc:<cnpj>) vale sempre, por cima dos votos: é o vínculo já decidido —
+    # pré-cadastro do app (sincronia_clientes), unidade separada à mão (ex.: a filial do norte de um cliente vira
+    # cliente próprio) ou o vínculo de cargas anteriores. Sem isso, notas antigas com o código da matriz votavam
+    # a filial de volta para ela.
     cur.execute("SELECT to_regclass('codigo_map')")
     if cur.fetchone()[0]:
-        cur.execute("SELECT substr(chave, 5), codigo FROM codigo_map WHERE tipo = 'cliente' AND chave LIKE 'doc:%%'")
+        cur.execute("""SELECT substr(m.chave, 5), m.codigo FROM codigo_map m
+                       WHERE m.tipo = 'cliente' AND m.chave LIKE 'doc:%%'
+                         AND EXISTS (SELECT 1 FROM pcclient p WHERE p.codcli = m.codigo)""")
         por_doc = dict(cur.fetchall())
         for c in clientes.values():
-            if not c['codcli'] and c['cnpj'] in por_doc:
+            if c['cnpj'] in por_doc:
                 c['codcli'] = por_doc[c['cnpj']]
     # o CNPJ leva o vínculo de uma empresa para a outra
     por_cnpj = {}
@@ -465,6 +470,12 @@ CREATE TABLE IF NOT EXISTS produto_extra (
 -- divisão escolhida pelo admin em Cadastros (vazia = "A CLASSIFICAR")
 ALTER TABLE produto_extra ADD COLUMN IF NOT EXISTS codepto INTEGER;
 CREATE TABLE IF NOT EXISTS carga_parametro (chave TEXT PRIMARY KEY, valor TEXT);
+-- venda lançada À MÃO que não passa pelo Athenas nem por pedido do app (ex.: NFS-e da prefeitura emitidas antes
+-- de existir o pedido do app). Entra nas análises; se a mesma nota aparecer no ERP (empresa + número + ano), vale a do ERP
+CREATE TABLE IF NOT EXISTS venda_manual (
+    id SERIAL PRIMARY KEY, empresa SMALLINT NOT NULL, numero BIGINT NOT NULL, data DATE NOT NULL,
+    codcli INTEGER NOT NULL, codprod INTEGER NOT NULL, qt NUMERIC(14,4) NOT NULL DEFAULT 1, valor NUMERIC(14,2) NOT NULL,
+    origem TEXT, criado_em TIMESTAMPTZ NOT NULL DEFAULT NOW());
 """
 
 
@@ -496,28 +507,35 @@ def _divisao_a_classificar(cur):
     return cod
 
 
-SERVICO_TRANS0 = 900_000_000   # numtransvenda das vendas de serviço vindas do app (não colide com as notas do ERP)
+SERVICO_TRANS0 = 900_000_000   # numtransvenda das vendas vindas do app: 900 mi + id do pedido (não colide com o ERP)
+MANUAL_TRANS0 = 800_000_000    # numtransvenda das vendas lançadas à mão (venda_manual): 800 mi + id da 1ª linha da nota
 
 
 def _servicos_do_app(cur, app, desde):
-    """Serviço com NFS-e da PREFEITURA (não passa pelo Athenas — Sollis 13/12/2026): o pedido do app faturado com o
-    número da NFS-e vira venda. Só itens de produto da divisão SERVICES; nota que o ERP também tem (empresa + número
-    + ano) fica com o ERP. Valor = preço × quantidade faturada, com o desconto à vista do pedido rateado."""
+    """Vendas que vêm do PEDIDO do app, não de nota do Athenas:
+      - serviço com NFS-e da PREFEITURA (Sollis 13/12/2026): pedido faturado com o número da NFS-e, itens da divisão
+        SERVICES; nota que o ERP também tem (empresa + número + ano) fica com o ERP;
+      - VENDA DIRETA (Sollis 21/12/2026): pedido concluído sem número de nota, todos os itens (numnota 0).
+    Valor = preço × quantidade faturada, com o desconto à vista do pedido rateado; data = a do faturamento."""
     cur.execute("""SELECT p.codprod FROM pcprodut p JOIN pcdepto d ON d.codepto = p.codepto
                    WHERE upper(d.descricao) IN ('SERVICES', 'SERVIÇOS', 'SERVICOS')""")
     servicos = [r[0] for r in cur.fetchall()]
-    if not servicos or app is None:
+    if app is None:
         return []
     with app.cursor() as ac:
         ac.execute("SELECT to_regclass('pedido')")
         if not ac.fetchone()[0]:
             return []
-        ac.execute("""SELECT p.id, p.empresa, p.codcli, p.nf, (p.faturado_em AT TIME ZONE 'America/Sao_Paulo')::date,
+        ac.execute("SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'pedido' "
+                   "AND column_name = 'venda_direta')")
+        direta = 'coalesce(p.venda_direta, false)' if ac.fetchone()[0] else 'false'
+        ac.execute(f"""SELECT p.id, p.empresa, p.codcli, p.nf, (p.faturado_em AT TIME ZONE 'America/Sao_Paulo')::date,
                              i.codprod, coalesce(i.qtd_faturada, 0), i.preco_unit,
-                             CASE WHEN p.subtotal > 0 THEN 1 - p.desconto_avista / p.subtotal ELSE 1 END
+                             CASE WHEN p.subtotal > 0 THEN 1 - p.desconto_avista / p.subtotal ELSE 1 END, {direta}
                       FROM pedido p JOIN pedido_item i ON i.pedido_id = p.id
-                      WHERE p.status IN ('faturado', 'parcial') AND p.nf IS NOT NULL AND p.codcli IS NOT NULL
-                        AND p.faturado_em >= %s AND i.codprod = ANY(%s) AND coalesce(i.qtd_faturada, 0) > 0""",
+                      WHERE p.status IN ('faturado', 'parcial') AND p.codcli IS NOT NULL AND i.codprod IS NOT NULL
+                        AND p.faturado_em >= %s AND coalesce(i.qtd_faturada, 0) > 0
+                        AND ({direta} OR (p.nf IS NOT NULL AND i.codprod = ANY(%s)))""",
                    (desde, servicos))
         linhas = ac.fetchall()
     if not linhas:
@@ -526,14 +544,56 @@ def _servicos_do_app(cur, app, desde):
                    WHERE venda AND NOT coalesce(cancelada, false) AND numero IS NOT NULL""")
     no_erp = set(cur.fetchall())
     out = []
-    for pid, emp, codcli, nf, dia, codprod, qt, preco, fator in linhas:
-        numeros = [int(''.join(ch for ch in x if ch.isdigit())) for x in str(nf).split(',')
-                   if any(ch.isdigit() for ch in x)]
-        if not numeros or any((emp, n, dia.year) in no_erp for n in numeros):
-            continue                     # sem número legível, ou a nota está no ERP (vale a do ERP)
-        out.append((SERVICO_TRANS0 + pid, numeros[0], dia, codcli, codprod, emp, float(qt),
+    for pid, emp, codcli, nf, dia, codprod, qt, preco, fator, eh_direta in linhas:
+        if eh_direta:
+            numero = 0                   # venda direta: sem nota
+        else:
+            numeros = [int(''.join(ch for ch in x if ch.isdigit())) for x in str(nf).split(',')
+                       if any(ch.isdigit() for ch in x)]
+            if not numeros or any((emp, n, dia.year) in no_erp for n in numeros):
+                continue                 # sem número legível, ou a nota está no ERP (vale a do ERP)
+            numero = numeros[0]
+        out.append((SERVICO_TRANS0 + pid, numero, dia, codcli, codprod, emp, float(qt),
                     round(float(qt) * float(preco) * float(fator), 2)))
     return out
+
+
+def _vendas_manuais(cur, desde):
+    """Linhas de venda_manual (lançadas à mão), menos as notas que o ERP também tem (empresa + número + ano)."""
+    cur.execute("""SELECT min(m.id) OVER (PARTITION BY m.empresa, m.numero, extract(year FROM m.data)), m.numero, m.data,
+                          m.codcli, m.codprod, m.empresa, m.qt, m.valor
+                   FROM venda_manual m
+                   WHERE m.data >= %s AND NOT EXISTS (
+                     SELECT 1 FROM athenas_nota n WHERE n.empresa = m.empresa AND n.numero = m.numero AND n.venda
+                       AND NOT coalesce(n.cancelada, false) AND extract(year FROM n.data) = extract(year FROM m.data))
+                   ORDER BY m.id""", (desde,))
+    return [(MANUAL_TRANS0 + t, n, d, cc, cp, e, float(q), float(v)) for t, n, d, cc, cp, e, q, v in cur.fetchall()]
+
+
+def _aplicar_custo(cur, app):
+    """vlcustofin = quantidade × custo do produto vigente na data da venda (produto_custo, banco do app): a linha mais
+    recente com `desde` <= data; no mesmo dia, a da empresa vale mais que a das duas. Sem custo = 0 (como antes)."""
+    if app is None:
+        return 0
+    with app.cursor() as ac:
+        ac.execute("SELECT to_regclass('produto_custo')")
+        if not ac.fetchone()[0]:
+            return 0
+        ac.execute("SELECT codprod, empresa, custo, desde FROM produto_custo")
+        rows = ac.fetchall()
+    if not rows:
+        return 0
+    cur.execute("DROP TABLE IF EXISTS _custo")
+    cur.execute("CREATE TEMP TABLE _custo (codprod INTEGER, empresa SMALLINT, custo NUMERIC(14,4), desde DATE) ON COMMIT DROP")
+    cur.executemany("INSERT INTO _custo VALUES (%s,%s,%s,%s)", rows)
+    cur.execute("""UPDATE faturamento_vendas f SET vlcustofin = coalesce(round(f.qt * (
+                       SELECT c.custo FROM _custo c
+                       WHERE c.codprod = f.codprod AND c.desde <= f.dtsaida
+                         AND (c.empresa IS NULL OR c.empresa = nullif(trim(f.codfilial::text), '')::int)
+                       ORDER BY c.desde DESC, (c.empresa IS NULL) LIMIT 1), 2), 0)
+                   WHERE f.codprod IN (SELECT codprod FROM _custo)""")
+    cur.execute("SELECT count(*) FROM faturamento_vendas WHERE vlcustofin <> 0")
+    return cur.fetchone()[0]
 
 
 def vendas_do_erp(cur, desde=VENDAS_DESDE, dono_sem_carteira=None, app=None):
@@ -632,9 +692,10 @@ def vendas_do_erp(cur, desde=VENDAS_DESDE, dono_sem_carteira=None, app=None):
         WHERE n.venda AND NOT coalesce(n.cancelada, false) AND n.numero IS NOT NULL AND n.data >= %s
           AND coalesce(i.valor, 0) <> 0""", (desde,))
     res['linhas'] = cur.rowcount
-    # 4. serviço com NFS-e da prefeitura: a venda vem do pedido faturado no app
+    # 4. vendas sem nota do ERP: pedido do app (NFS-e da prefeitura, venda direta) e as lançadas à mão
     serv = _servicos_do_app(cur, app, desde)
-    if serv:
+    manuais = _vendas_manuais(cur, desde)
+    if serv or manuais:
         cur.executemany("""
             INSERT INTO faturamento_vendas
               (numtransvenda, numnota, dtsaida, codcli, cliente, uf, codusur, codsupervisor, codprod, descricao, codepto,
@@ -645,8 +706,12 @@ def vendas_do_erp(cur, desde=VENDAS_DESDE, dono_sem_carteira=None, app=None):
                    0, 0, 0, 0
             FROM pcclient c JOIN pcprodut p ON p.codprod = %s LEFT JOIN pcdepto d ON d.codepto = p.codepto
             LEFT JOIN pcusuari u ON u.codusur = c.codusur1 WHERE c.codcli = %s""",
-            [(t, n, dia, emp, qt, v, cp, cc) for t, n, dia, cc, cp, emp, qt, v in serv])
+            [(t, n, dia, emp, qt, v, cp, cc) for t, n, dia, cc, cp, emp, qt, v in serv + manuais])
+    res['vendas_manuais'] = len({m[0] for m in manuais})
+    res['valor_vendas_manuais'] = round(sum(m[7] for m in manuais), 2)
     res['servicos_do_app'] = len({s[0] for s in serv})
+    # 5. custo digitado pelo admin (Preços e condições → Custo dos produtos): o vigente na data de cada venda
+    res['linhas_com_custo'] = _aplicar_custo(cur, app)
     res['valor_servicos_do_app'] = round(sum(s[7] for s in serv), 2)
     cur.execute("""SELECT count(*), coalesce(round(sum(valor)), 0) FROM athenas_nota n
                    WHERE n.venda AND NOT coalesce(n.cancelada, false) AND n.data >= %s
@@ -717,7 +782,43 @@ def _app_conn():
                             dbname=os.getenv('DB_NAME'))
 
 
+def _faturar_pelo_erp(app_c, c):
+    """Pedido em aberto que tem a nota do ERP sem dúvida fica faturado sozinho (vinculo_nf.py). Falha aqui não derruba
+    a carga: os pedidos ficam para a próxima leitura (e a fila continua sugerindo a nota)."""
+    try:
+        import vinculo_nf
+        print('pedidos faturados pela nota do ERP:', vinculo_nf.faturar_pelo_erp(app_c, c))
+    except Exception as e:  # noqa: BLE001
+        app_c.rollback()
+        c.rollback()
+        print(f'pedidos faturados pela nota do ERP: FALHOU ({e}) — fica para a próxima leitura')
+
+
+def conferir():
+    """Leitura do ERP SEM novidade (carga_direta.sh): deixa registrado que o ERP foi conferido (o verificador da noite
+    olha isto, não só a última carga com novidade) e tenta de novo faturar os pedidos pela nota do ERP — o pedido pode
+    ter sido lançado no app depois de a nota já estar na base."""
+    from planilha_vendas import conectar
+    from dotenv import load_dotenv
+    load_dotenv(APP / '.env')
+    c = conectar(os.getenv('ANALYTICS_DB_NAME', ''))
+    with c.cursor() as cur:
+        cur.execute(DDL_VENDAS)
+        cur.execute("INSERT INTO carga_parametro VALUES ('erp_conferido_em', %s) "
+                    "ON CONFLICT (chave) DO UPDATE SET valor = EXCLUDED.valor", (datetime.now(timezone.utc).isoformat(),))
+    c.commit()
+    app_c = _app_conn()
+    try:
+        _faturar_pelo_erp(app_c, c)
+    finally:
+        app_c.close()
+        c.close()
+
+
 def main(argv):
+    if len(argv) >= 2 and argv[1] == 'conferir':
+        conferir()
+        return
     if len(argv) >= 2 and argv[1] == 'vender':
         # troca a fonte JÁ, com o que a última carga deixou em athenas_* (sem copiar o banco de novo)
         from planilha_vendas import conectar
@@ -774,6 +875,7 @@ def main(argv):
                 print('sincronia com o app:', sincronia_clientes.sincronizar(app_c, c))
                 import carteira_dono   # troca de vendedor feita na plataforma vale por cima da planilha
                 print('trocas de vendedor da plataforma (reaplicadas, caíram):', carteira_dono.reaplicar(app_c, c, pode_cair=False))
+                _faturar_pelo_erp(app_c, c)
                 # a venda das análises vem das notas do ERP (VENDAS_FONTE=planilha volta para a planilha)
                 if os.getenv('VENDAS_FONTE', 'erp').lower() != 'planilha':
                     _venda_e_regras(c, app_c)

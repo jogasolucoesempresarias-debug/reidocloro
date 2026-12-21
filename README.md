@@ -143,7 +143,19 @@ própria carteira. O `uuid` do pedido impede duplicar no reenvio da fila.
   ser resolvido.
 - **Concorrência:** toda ação do faturamento leva a versão do pedido aberto (`atualizado_em`). Se o pedido
   mudou depois, o servidor recusa (409) e a tela recarrega com aviso; a gaveta confere a cada 20 s.
-- A fila **sugere a nota do Athenas** do mesmo cliente emitida a partir do dia do pedido.
+- A fila **sugere a nota do Athenas** do mesmo cliente emitida a partir do dia do pedido (a que tem os mesmos
+  produtos e quantidades primeiro, marcada "✓ mesmos itens").
+- **Faturado pela leitura do ERP** (`vinculo_nf.py`, 21/12/2026): o faturamento não precisa digitar a nota emitida no
+  Athenas. A cada leitura do ERP, o pedido em aberto que tem UMA nota do mesmo cliente e empresa, emitida do dia do
+  pedido até 15 dias depois, com exatamente os mesmos produtos e quantidades, e que não serve para outro pedido, é
+  faturado sozinho (evento "faturado" com `origem: erp`, usuário "Leitura do ERP"). Parcial, duas notas iguais, dois
+  pedidos iguais, preço aguardando autorização: fica para a pessoa. Nota cancelada no Athenas aparece como aviso na
+  gaveta do pedido faturado (não desfaz sozinho).
+- **Venda direta** (21/12/2026): botão na gaveta do pedido em aberto. Conclui o pedido inteiro sem número de nota
+  (`pedido.venda_direta`); a venda entra nas análises pelo próprio pedido (preço × quantidade, data da conclusão),
+  uma vez só. "Cancelar faturamento" desfaz.
+- **Tela Pedidos:** "Faturado no período" (a venda das análises: notas do ERP + venda direta + NFS-e, mesmos filtros)
+  ao lado de "A faturar" (pedidos em aberto + o SALDO dos faturados em parte; zera quando o restante é faturado).
 
 ## 5. Cliente novo: plataforma ↔ ERP
 
@@ -230,6 +242,7 @@ Regras do vendedor no `de_para.json` (fora do git):
 | Athenas — exportar | `python -I -X utf8 carga/athenas.py exportar <copia.fdb> <empresa> <pasta>` | Lê a **cópia** do banco com o isql do Firebird 5 (contêiner) |
 | Athenas — exportar direto | `python -I -X utf8 carga/athenas.py exportar-direto <host/porta:banco> <empresa> <pasta>` | Lê o banco **em uso** pela rede (`FB_USUARIO`/`FB_SENHA` de um usuário de leitura; `FB_REDE` = rede do contêiner da VPN), sempre em transação somente leitura e numa foto só. Menos de 1 min (a cópia do arquivo leva horas). Leitura cortada é recusada. No servidor roda de hora em hora no expediente e **logo depois de faturar ou cancelar um faturamento no painel** (o app deixa o aviso `sollis:ler_erp` no Redis; `carga_direta.sh --se-pedido` olha a cada minuto); a cópia da noite fica de reserva |
 | Athenas — vender | `python -I -X utf8 carga/athenas.py vender` | Refaz vínculo, venda e regras com o que já está em `athenas_*` |
+| Athenas — conferir | `python -I -X utf8 carga/athenas.py conferir` | Leitura SEM novidade (`carga_direta.sh`): grava `erp_conferido_em` (o verificador da noite olha) e fatura pedidos pela nota do ERP |
 | Athenas — carregar | `python -I -X utf8 carga/athenas.py carregar <pasta> <regras.json> [--aplicar]` | Grava `athenas_*`, preenche cidade/UF/telefone dos clientes, roda a sincronia do cliente novo e **refaz a venda das análises pelas notas do ERP** (`VENDAS_FONTE=planilha` desliga) |
 | Conferência da noite | `python -I -X utf8 carga/verificar_noite.py` | Só lê: OK/ALERTA — a carga do Athenas rodou (≤ 30 h), a venda veio do ERP e até que dia, últimos 7 dias por empresa, notas fora, produtos/clientes novos esperando o admin, regras aplicadas. No servidor: `sudo docker exec $(sudo docker ps -q -f name=sollis_sollis-app \| head -1) python -I -X utf8 /app/carga/verificar_noite.py` |
 | Conferência ERP × planilha | `python -I -X utf8 carga/conciliar_vendas_erp.py <saida.xlsx>` | Nota a nota até o último dia da planilha: resumo por mês, diferenças, notas sem número, clientes/produtos novos. O Excel tem dado do cliente (não versionar) |
@@ -251,9 +264,19 @@ Se a mesma nota também estiver no Athenas (empresa + número + ano), vale a do 
 Diferenças conhecidas da planilha: variantes que só a planilha separava (o sufixo "Tq") não existem no ERP — viram o
 produto único; notas de serviço emitidas fora do Athenas não entram.
 
+**Venda sem nota do ERP** (`athenas._servicos_do_app` e `_vendas_manuais`): pedido do app com NFS-e da prefeitura ou
+**venda direta** (numtransvenda = 900 mi + id do pedido; venda direta com numnota 0) e venda lançada à mão em
+`venda_manual` (ex.: NFS-e antigas, numtransvenda = 800 mi + id) — se a mesma nota estiver no ERP, vale a do ERP.
+**Custo** (`produto_custo`, banco do app, aba "Custo dos produtos" em Preços e condições): a carga grava
+`vlcustofin` = quantidade × custo vigente na data da venda (a linha mais recente com "a partir de" ≤ data; no mesmo
+dia, a da empresa vale mais que a das duas). Lucro e margem nas telas continuam escondidos com `SEM_CUSTO=1`.
+**Vínculo do cliente:** o código gravado para o CNPJ (`codigo_map` `doc:<cnpj>`) vale sempre, por cima dos votos das
+notas — a unidade separada à mão (filial do norte) não volta para a matriz.
+
 ### Regras do cliente (Cadastros, só admin)
 
-Na ficha do cliente: **Empresa do grupo** (venda para ele é transferência entre Sollis e Active: as linhas saem para
+Na ficha do cliente: **Vendedor por linha de produto** também põe o cliente na carteira (e no app) do vendedor da linha, marcado com a
+divisão e o dono: ele vê e tira pedido; nas análises a venda dele é só a da divisão. **Empresa do grupo** (venda para ele é transferência entre Sollis e Active: as linhas saem para
 `faturamento_vendas_interna` e o cliente some de todas as análises; a lista fica no topo de Cadastros para desfazer) e
 **Vendedor por linha de produto** (a venda de uma divisão vai para outro vendedor; o dono não muda). Vale na hora, é
 reaplicado depois de toda carga e da troca de dono (`regras_cliente.py`), e fica no Registro (área Vendedor).

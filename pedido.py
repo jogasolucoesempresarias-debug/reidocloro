@@ -23,6 +23,8 @@ ROTULO_STATUS = {'a_faturar': 'A faturar', 'em_faturamento': 'Em faturamento', '
 #   parcial         faturamento fatura o restante (nova NF) ou cancela o faturamento
 #   faturado        faturamento cancela o faturamento (NF cancelada) → volta para A faturar
 #   cancelado       faturamento reativa
+# Venda direta: em aberto → faturado sem NF (botão "Venda direta"); cancelar o faturamento desfaz.
+# A leitura do ERP fatura sozinha o pedido em aberto quando acha a nota que bate (vinculo_nf.py).
 # Autorização de preço: item abaixo do LIMITE DE COMISSÃO da tabela (última coluna da tabela da Sollis) só
 # vende com autorização da diretoria. O pedido entra com autorizacao='pendente' e ninguém inicia nem fatura
 # até um administrador autorizar (fica no histórico). Editar recalcula: se ainda estiver abaixo, pede de novo.
@@ -99,6 +101,9 @@ CREATE INDEX IF NOT EXISTS ix_pedido_evento_pedido ON pedido_evento (pedido_id, 
 ALTER TABLE pedido ADD COLUMN IF NOT EXISTS solicitacao TEXT;   -- pedido de alteração do vendedor em aberto
 -- preço abaixo do limite de comissão da tabela: NULL · 'pendente' (trava o faturamento) · 'autorizada'
 ALTER TABLE pedido ADD COLUMN IF NOT EXISTS autorizacao TEXT;
+-- VENDA DIRETA (Sollis 21/12/2026): o faturamento conclui o pedido SEM número de nota; a venda entra nas análises
+-- pelo próprio pedido (preço × quantidade, data da conclusão), uma vez só
+ALTER TABLE pedido ADD COLUMN IF NOT EXISTS venda_direta BOOLEAN NOT NULL DEFAULT false;
 """
 
 
@@ -385,7 +390,7 @@ def listar(conn, codusur=None, status=None, codcli=None, limite=200):
     if codcli is not None:
         where.append("codcli = %s"); args.append(codcli)
     sql = ("SELECT id, empresa, codcli, cliente_nome, codusur, vendedor_nome, prazo, a_vista, subtotal, total, "
-           "desconto_tabela, status, nf, solicitacao, autorizacao, criado_em, faturado_em, "
+           "desconto_tabela, status, nf, venda_direta, solicitacao, autorizacao, criado_em, faturado_em, "
            "(SELECT count(*) FROM pedido_item i WHERE i.pedido_id = pedido.id) AS itens FROM pedido"
            + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY criado_em DESC LIMIT %s")
     with conn.cursor() as cur:
@@ -457,7 +462,7 @@ def autorizar(conn, pid, usuario, obs=None):
     conn.commit()
 
 
-def faturar(conn, pid, nf, usuario, qtds=None, versao=None):
+def faturar(conn, pid, nf, usuario, qtds=None, versao=None, origem=None):
     """Registra a nota. Em aberto: `qtds` = {item_id: qtd faturada} (sem ele = tudo). Parcial: é o
     complemento — `qtds` = quantidade desta NOVA nota (sem ele = o que falta); a NF se soma às anteriores.
     Tudo faturado → Faturado; senão Faturado parcial."""
@@ -488,10 +493,29 @@ def faturar(conn, pid, nf, usuario, qtds=None, versao=None):
         # o pedido de alteração do vendedor NÃO some ao faturar: quem resolve é o faturamento, explicitamente
         cur.execute("UPDATE pedido SET status = %s, nf = %s, faturado_em = NOW(), atualizado_em = NOW() "
                     "WHERE id = %s", (status, nf_final, pid))
-        _evento(cur, pid, usuario, 'complemento' if complemento else ('faturado' if completo else 'faturado_parcial'),
-                {'nf': nf, 'status': status})
+        det = {'nf': nf, 'status': status}
+        if origem:
+            det['origem'] = origem          # 'erp' = a leitura do ERP achou a nota e faturou sozinha
+        _evento(cur, pid, usuario, 'complemento' if complemento else ('faturado' if completo else 'faturado_parcial'), det)
     conn.commit()
     return status
+
+
+def venda_direta(conn, pid, usuario, versao=None):
+    """Conclui o pedido em aberto como VENDA DIRETA: tudo vendido, sem número de nota. A venda entra nas análises
+    pelo pedido (carga do ERP, athenas._vendas_do_app). Cancelar o faturamento desfaz."""
+    with conn.cursor() as cur:
+        _travar(cur, pid, ABERTOS, 'concluir como venda direta', versao)
+        _exigir_autorizacao(cur, pid, 'concluir como venda direta')
+        cur.execute("SELECT count(*) FROM pedido_item WHERE pedido_id = %s", (pid,))
+        if not cur.fetchone()[0]:
+            raise ValueError('Pedido sem itens')
+        cur.execute("UPDATE pedido_item SET qtd_faturada = qtd WHERE pedido_id = %s", (pid,))
+        cur.execute("UPDATE pedido SET status = 'faturado', nf = NULL, venda_direta = true, faturado_em = NOW(), "
+                    "atualizado_em = NOW() WHERE id = %s", (pid,))
+        _evento(cur, pid, usuario, 'venda_direta', {'status': 'faturado'})
+    conn.commit()
+    return 'faturado'
 
 
 def iniciar_faturamento(conn, pid, usuario, versao=None):
@@ -533,10 +557,13 @@ def cancelar_faturamento(conn, pid, motivo, usuario, versao=None):
         raise ValueError('Informe o motivo (ex.: NF 13350 cancelada — faltou item)')
     with conn.cursor() as cur:
         st, nf = _travar(cur, pid, ('faturado', 'parcial'), 'cancelar o faturamento', versao)
-        cur.execute("UPDATE pedido SET status = 'a_faturar', nf = NULL, faturado_em = NULL, atualizado_em = NOW() "
-                    "WHERE id = %s", (pid,))
+        cur.execute("SELECT venda_direta FROM pedido WHERE id = %s", (pid,))
+        direta = cur.fetchone()[0]
+        cur.execute("UPDATE pedido SET status = 'a_faturar', nf = NULL, faturado_em = NULL, venda_direta = false, "
+                    "atualizado_em = NOW() WHERE id = %s", (pid,))
         cur.execute("UPDATE pedido_item SET qtd_faturada = NULL WHERE pedido_id = %s", (pid,))
-        _evento(cur, pid, usuario, 'faturamento_cancelado', {'nf_cancelada': nf, 'estava': st, 'motivo': motivo[:500]})
+        _evento(cur, pid, usuario, 'faturamento_cancelado', {'nf_cancelada': nf, 'estava': st, 'motivo': motivo[:500],
+                                                              **({'venda_direta': True} if direta else {})})
     conn.commit()
 
 
@@ -668,6 +695,22 @@ def analise(conn, d0, d1, codusur=None, codusurs=None, status=None, empresa=None
                 'aguardando_autorizacao': n_aut, 'dias_ate_faturar': round(float(dias_fat), 1) if dias_fat is not None else None,
                 'desconto_tabela_pct': float(desc) / (float(sub) + float(desc)) if (sub or desc) else 0,
                 'clientes': n_cli, 'clientes_novos': n_novos}
+        # pedido FATURADO PARCIAL: só o que já foi faturado conta como faturado; o saldo fica em "a faturar" (zera
+        # quando o restante é faturado). A fração é pelo valor dos itens (quantidade faturada × preço)
+        cur.execute(f"""WITH fr AS (SELECT pedido_id, CASE WHEN sum(qtd * preco_unit) > 0
+                                     THEN least(1, sum(coalesce(qtd_faturada, 0) * preco_unit) / sum(qtd * preco_unit))
+                                     ELSE 1 END f FROM pedido_item GROUP BY pedido_id)
+            SELECT coalesce(sum(CASE WHEN p.status = 'faturado' THEN p.total
+                                     WHEN p.status = 'parcial' THEN p.total * coalesce(fr.f, 0) END), 0),
+                   coalesce(sum(CASE WHEN p.status = ANY(%s) THEN p.total
+                                     WHEN p.status = 'parcial' THEN p.total * (1 - coalesce(fr.f, 0)) END), 0),
+                   count(*) FILTER (WHERE p.status = ANY(%s) OR (p.status = 'parcial' AND coalesce(fr.f, 0) < 1)),
+                   count(*) FILTER (WHERE p.status = 'parcial' AND coalesce(fr.f, 0) < 1),
+                   count(*) FILTER (WHERE p.venda_direta)
+            FROM pedido p LEFT JOIN fr ON fr.pedido_id = p.id WHERE {w}""", [list(ABERTOS), list(ABERTOS)] + args)
+        v_fat_real, v_saldo, n_saldo, n_parc, n_direta = cur.fetchone()
+        kpis.update({'valor_faturado': round(float(v_fat_real), 2), 'valor_aberto': round(float(v_saldo), 2),
+                     'em_aberto': n_saldo, 'parciais_com_saldo': n_parc, 'vendas_diretas': n_direta})
         cur.execute(f"""SELECT date_trunc('week', (p.criado_em AT TIME ZONE 'America/Sao_Paulo')::date)::date sem,
                 count(*), coalesce(sum(total) FILTER (WHERE status <> 'cancelado'), 0)
             FROM pedido p WHERE {w} GROUP BY 1 ORDER BY 1""", args)
@@ -685,10 +728,10 @@ def analise(conn, d0, d1, codusur=None, codusurs=None, status=None, empresa=None
                     for d, u, qt, v, np in cur.fetchall()]
         cur.execute(f"""SELECT p.id, p.criado_em, p.empresa, p.codcli, p.cliente_nome, p.codusur, p.vendedor_nome, p.prazo,
                 p.total, p.status, p.nf, p.autorizacao, p.solicitacao, p.faturado_em,
-                (SELECT count(*) FROM pedido_item i WHERE i.pedido_id = p.id)
+                (SELECT count(*) FROM pedido_item i WHERE i.pedido_id = p.id), p.venda_direta
             FROM pedido p WHERE {w} ORDER BY p.criado_em DESC LIMIT %s""", args + [limite])
         cols = ['id', 'criado_em', 'empresa', 'codcli', 'cliente_nome', 'codusur', 'vendedor_nome', 'prazo', 'total',
-                'status', 'nf', 'autorizacao', 'solicitacao', 'faturado_em', 'itens']
+                'status', 'nf', 'autorizacao', 'solicitacao', 'faturado_em', 'itens', 'venda_direta']
         lista = []
         for r in cur.fetchall():
             d = dict(zip(cols, r))

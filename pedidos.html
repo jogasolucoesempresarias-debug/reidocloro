@@ -45,6 +45,12 @@
   .kpi .v { font-size: 1.35rem; font-weight: 700; margin: 4px 0 2px; font-family: 'JetBrains Mono', monospace; }
   .kpi .s { font-size: .74rem; color: var(--text-dim); }
   .kpi.alerta .v { color: var(--yellow); }
+  .reuniao { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 12px; }
+  @media (max-width: 700px) { .reuniao { grid-template-columns: 1fr; } }
+  .reuniao .kpi { padding: 16px 18px; border-width: 2px; }
+  .reuniao .kpi .v { font-size: 1.9rem; }
+  .reuniao .fat { border-color: rgba(var(--green-rgb), .45); } .reuniao .fat .v { color: var(--green); }
+  .reuniao .afat { border-color: rgba(var(--yellow-rgb), .45); } .reuniao .afat .v { color: var(--yellow); }
   .grid2 { display: grid; grid-template-columns: 1.3fr 1fr; gap: 12px; margin-bottom: 14px; }
   @media (max-width: 1000px) { .grid2 { grid-template-columns: 1fr; } }
   .card { background: var(--surface); border: 1px solid var(--border); border-radius: 11px; padding: 12px 14px; }
@@ -89,6 +95,7 @@
     <div style="flex:1;min-width:200px"><label>Buscar (cliente, nº do pedido, NF)</label><input id="fQ" style="width:100%" placeholder="ex.: nome do cliente, 128, 13350"></div>
   </div>
 
+  <div class="reuniao" id="reuniao"></div>
   <div class="kpis" id="kpis"></div>
 
   <div class="grid2">
@@ -131,11 +138,16 @@ async function carregar() {
   document.getElementById('btnNovo').hidden = !d.pode_tirar;
   const k = d.kpis;
   const card = (l, v, s, cls) => `<div class="kpi ${cls || ''}"><div class="l">${l}</div><div class="v">${v}</div><div class="s">${s || '&nbsp;'}</div></div>`;
+  // reunião semanal: os dois números lado a lado, com os mesmos filtros e período
+  document.getElementById('reuniao').innerHTML =
+    `<div class="kpi fat" title="Venda das análises no período (notas do ERP, venda direta e NFS-e), pelos mesmos filtros. O vendedor da venda é o dono do cliente."><div class="l">Faturado no período</div>
+      <div class="v">${k.faturado_periodo == null ? '—' : BRL(k.faturado_periodo)}</div><div class="s">${k.faturado_periodo == null ? 'base de vendas indisponível' : NUM(k.notas_periodo) + ' nota(s) · notas do ERP + venda direta'}</div></div>` +
+    `<div class="kpi afat" title="O que falta faturar dos pedidos tirados no período: pedidos em aberto e o saldo dos faturados em parte (zera quando o restante é faturado)."><div class="l">A faturar</div>
+      <div class="v">${BRL(k.valor_aberto)}</div><div class="s">${NUM(k.em_aberto)} pedido(s)${k.parciais_com_saldo ? ' · ' + k.parciais_com_saldo + ' com saldo de faturamento parcial' : ''}</div></div>`;
   document.getElementById('kpis').innerHTML =
     card('Pedidos', NUM(k.pedidos), `${NUM(k.clientes)} clientes${k.clientes_novos ? ' · ' + k.clientes_novos + ' cliente(s) novo(s)' : ''}`) +
     card('Valor pedido', BRL(k.valor), 'sem cancelados · ticket médio ' + BRL(k.ticket)) +
-    card('Faturado', BRL(k.valor_faturado), `${NUM(k.faturados)} pedidos · ${PCT(k.pct_faturado)} do que entrou`) +
-    card('Em aberto', BRL(k.valor_aberto), `${NUM(k.em_aberto)} pedido(s) a faturar`, k.em_aberto ? 'alerta' : '') +
+    card('Pedidos faturados', BRL(k.valor_faturado), `${NUM(k.faturados)} pedidos · ${PCT(k.pct_faturado)} do que entrou${k.vendas_diretas ? ' · ' + k.vendas_diretas + ' venda(s) direta(s)' : ''}`) +
     card('Aguardando autorização', NUM(k.aguardando_autorizacao), 'preço abaixo do limite de comissão', k.aguardando_autorizacao ? 'alerta' : '') +
     card('Cancelados', NUM(k.cancelados), BRL(k.valor_cancelado)) +
     card('Tempo até faturar', k.dias_ate_faturar == null ? '—' : NUM(k.dias_ate_faturar) + ' d', 'média do pedido à nota') +
@@ -169,7 +181,7 @@ async function carregar() {
     `<tr class="click" data-id="${x.id}"><td class="dim">${x.id}</td><td>${dataBR(x.criado_em)}</td><td>${esc(x.cliente_nome)}${x.codcli ? '' : ' <span class="badge b-aberto">novo</span>'}</td>
       <td>${esc(x.vendedor_nome || '')}</td><td class="num">${x.itens}</td><td class="num">${BRL2(x.total)}</td>
       <td><span class="badge ${COR[x.status] || ''}">${esc(x.status_rotulo)}</span>${x.autorizacao === 'pendente' ? ' <span class="badge b-canc">aguardando autorização</span>' : ''}${x.solicitacao ? ' <span class="badge b-canc">alteração pedida</span>' : ''}</td>
-      <td class="dim">${esc(x.nf || '')}</td></tr>`).join('')
+      <td class="dim">${x.venda_direta ? '<span class="badge b-ok">venda direta</span>' : esc(x.nf || '')}</td></tr>`).join('')
     : '<tr><td colspan="8" class="vazio">Nenhum pedido nesse filtro.</td></tr>';
   document.querySelectorAll('#tLista tr[data-id]').forEach(tr => tr.onclick = () => {
     const id = tr.dataset.id;

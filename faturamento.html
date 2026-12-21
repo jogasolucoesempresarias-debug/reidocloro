@@ -159,7 +159,7 @@ async function carregar() {
       } else if (estado.status === 'cancelado') {
         extra = '<span class="dim">ver pedido</span>';
       } else {
-        extra = esc(p.nf || '');
+        extra = p.venda_direta ? '<span class="badge b-ok">venda direta</span>' : esc(p.nf || '');
       }
       return `<tr class="lin" onclick="abrir(${p.id})"><td>#${p.id}</td><td>${dia(p.criado_em)}</td>
         <td>${esc(p.cliente_nome)}${novo}</td><td>${esc(p.vendedor_nome || '')}</td>
@@ -207,14 +207,16 @@ function desenhar() {
         : parcial && op ? `<span class="dim">${qtd(it.qtd_faturada || 0)} já + </span><input class="q" type="number" min="0" step="any" data-item="${it.id}" value="${Math.max(0, Number(it.qtd) - Number(it.qtd_faturada || 0))}">`
         : (it.qtd_faturada != null ? qtd(it.qtd_faturada) : '')}</td></tr>`).join('');
   const sug = (p.notas_sugeridas || []).map(n => `<span class="badge b-ok chip-nf" onclick="usarNf('${esc(n.nf)}')"
-      title="Usar esta nota">NF ${esc(n.nf)} · ${dia(n.data)} · ${brl(n.valor)}${n.diferenca ? ' (' + (n.diferenca > 0 ? '+' : '') + brl(n.diferenca) + ')' : ''}</span>`).join(' ');
+      title="${n.itens_iguais ? 'Mesmos produtos e quantidades do pedido' : 'Usar esta nota'}">NF ${esc(n.nf)} · ${dia(n.data)} · ${brl(n.valor)}${n.diferenca ? ' (' + (n.diferenca > 0 ? '+' : '') + brl(n.diferenca) + ')' : ''}${n.itens_iguais ? ' · ✓ mesmos itens' : ''}</span>`).join(' ');
   const eventos = (p.eventos || []).map(ev => {
     const d = ev.detalhe || {};
-    const txt = {enviado: 'Pedido enviado pelo app', faturado: 'Faturado · NF ' + (d.nf || ''),
-      faturado_parcial: 'Faturado parcial · NF ' + (d.nf || ''), complemento: 'Restante faturado · NF ' + (d.nf || ''),
+    const auto = d.origem === 'erp' ? ' (automático: a leitura do ERP achou a nota com os mesmos produtos e quantidades)' : '';
+    const txt = {enviado: 'Pedido enviado pelo app', faturado: 'Faturado · NF ' + (d.nf || '') + auto,
+      venda_direta: 'Concluído como venda direta (sem número de nota)',
+      faturado_parcial: 'Faturado parcial · NF ' + (d.nf || '') + auto, complemento: 'Restante faturado · NF ' + (d.nf || '') + auto,
       cancelado: 'Cancelado pelo faturamento · ' + (d.motivo || ''), cancelado_vendedor: 'Cancelado pelo vendedor · ' + (d.motivo || ''),
       em_faturamento: 'Faturamento iniciado (emitindo a nota)', devolvido_fila: 'Devolvido para a fila',
-      faturamento_cancelado: 'Faturamento cancelado · NF ' + (d.nf_cancelada || '') + ' · ' + (d.motivo || ''),
+      faturamento_cancelado: (d.venda_direta ? 'Venda direta desfeita' : 'Faturamento cancelado · NF ' + (d.nf_cancelada || '')) + ' · ' + (d.motivo || ''),
       reativado: 'Pedido reativado', editado: 'Pedido alterado pelo vendedor · total ' + brl(d.total_antes) + ' → ' + brl(d.total),
       alteracao_solicitada: 'Vendedor pediu alteração: ' + (d.mensagem || ''), alteracao_resolvida: 'Alteração resolvida' + (d.resposta ? ': ' + d.resposta : ''),
       reaberto: 'Reaberto (estava ' + (ROT[d.estava] || d.estava) + ')', cliente_vinculado: 'Cliente vinculado: ' + (d.cliente || ''),
@@ -228,6 +230,9 @@ function desenhar() {
     ${estado.aviso ? `<div class="bloco" style="border-color:#fbbf24;background:rgba(251,191,36,.10)"><b>⚠ ${esc(estado.aviso)}</b>
       <div style="margin-top:6px"><button class="btn-sm" onclick="estado.aviso=null;desenhar()">Conferi — continuar</button></div></div>` : ''}
     <div class="dim">${hora(p.criado_em)} · ${esc(p.vendedor_nome || '')} · ${esc(estado.empresas[p.empresa] || '')}</div>
+    ${(p.nf_canceladas_erp || []).length ? `<div class="bloco" style="border-color:#f87171;background:rgba(248,113,113,.08)">
+      <b>⚠ NF ${p.nf_canceladas_erp.map(esc).join(', ')} está CANCELADA no Athenas.</b>
+      <div class="dim" style="margin-top:4px">Se o pedido não foi entregue com outra nota, cancele o faturamento abaixo.</div></div>` : ''}
     <div class="bloco"><h4>Cliente</h4>
       <div><b>${esc(p.cliente_nome)}</b>${p.codcli ? ' <span class="dim">cód. ' + p.codcli + '</span>' : ' <span class="badge b-novo">cliente novo</span>'}</div>
       ${cn ? `<div class="dim" style="margin-top:4px;line-height:1.6">
@@ -271,7 +276,11 @@ function desenhar() {
            <button class="btn-sm" onclick="devolver()">Devolver para a fila</button></div>`}
       <div class="linha"><input type="text" id="nf" placeholder="Número da NF (várias: 13350, 13351)" style="flex:1">
         <button class="btn pri" onclick="faturar()">Faturar</button></div>
-      <div class="dim" style="margin-top:6px">Se faltou produto, ajuste a "Qtd faturada" dos itens: o pedido fica Faturado parcial e o restante pode ser faturado depois.</div>
+      <div class="dim" style="margin-top:6px">Se faltou produto, ajuste a "Qtd faturada" dos itens: o pedido fica Faturado parcial e o restante pode ser faturado depois.
+        Não precisa digitar a nota emitida no Athenas: na leitura do ERP o pedido é faturado sozinho quando a nota tem os mesmos produtos e quantidades.</div>
+      <div class="linha" style="margin-top:12px;padding-top:10px;border-top:1px dashed var(--border)">
+        <span class="dim" style="flex:1">Venda direta: conclui o pedido inteiro sem número de nota. Conta uma vez nas vendas, pelo valor do pedido.</span>
+        <button class="btn" onclick="vendaDireta()">Venda direta</button></div>
       <div class="linha" style="margin-top:14px"><input type="text" id="motivo" placeholder="Motivo do cancelamento" style="flex:1">
         <button class="btn perigo" onclick="cancelar()">Cancelar pedido</button></div>
       <div class="erro" id="erro"></div></div>` : ''}
@@ -280,7 +289,7 @@ function desenhar() {
       <div class="linha"><input type="text" id="nf" placeholder="Número da nova NF" style="flex:1">
         <button class="btn pri" onclick="faturar()">Faturar restante</button></div></div>` : ''}
     ${(p.status === 'faturado' || parcial) && op ? `<div class="bloco"><h4>Cancelar o faturamento</h4>
-      <div class="dim" style="margin-bottom:6px">NF ${esc(p.nf || '')} · ${hora(p.faturado_em)}. Use quando a nota foi cancelada (faltou item, valor errado…):
+      <div class="dim" style="margin-bottom:6px">${p.venda_direta ? 'Venda direta' : 'NF ' + esc(p.nf || '')} · ${hora(p.faturado_em)}. Use quando a nota foi cancelada (faltou item, valor errado…) ou a venda direta não aconteceu:
         o pedido volta para A faturar, o vendedor pode ajustar e você fatura de novo com outra nota. Fica tudo no histórico.</div>
       <div class="linha"><input type="text" id="motivoNf" placeholder="Motivo (ex.: NF 13350 cancelada — faltou item)" style="flex:1">
         <button class="btn perigo" onclick="cancelarFaturamento()">Cancelar faturamento</button></div>
@@ -369,6 +378,10 @@ function cancelar() {
   acao(`/api/faturamento/pedidos/${estado.ped.id}/cancelar`, {motivo: m});
 }
 function iniciar() { acao(`/api/faturamento/pedidos/${estado.ped.id}/iniciar`); }
+function vendaDireta() {
+  if (!confirm('Concluir o pedido #' + estado.ped.id + ' como venda direta? Ele fica faturado inteiro, sem número de nota.')) return;
+  acao(`/api/faturamento/pedidos/${estado.ped.id}/venda-direta`);
+}
 function autorizar() {
   if (!confirm('Autorizar o preço abaixo do limite de comissão do pedido #' + estado.ped.id + '?')) return;
   acao(`/api/faturamento/pedidos/${estado.ped.id}/autorizar`, {obs: (document.getElementById('obsAut') || {}).value || ''});

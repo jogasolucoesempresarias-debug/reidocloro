@@ -264,6 +264,9 @@ function situacao(c) {
 }
 function _nomeNorm(s) { return String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim(); }
 function compartilhado(c) {   // cliente de dupla ("Ana/Beto"): carteira compartilhada com o colega
+  // cliente de outro dono em que este vendedor cuida de uma linha (regra "vendedor por linha de produto")
+  if (c.compartilhado_divisao && c.compartilhado_divisao.length)
+    return ` · <span class="comp">${esc(c.compartilhado_divisao.join(', '))}${c.vendedor ? ' · dono ' + esc(c.vendedor) : ''}</span>`;
   const eu = S.cfg && S.cfg.usuario && S.cfg.usuario.codusur;
   if (!eu || !c.codusur || Number(c.codusur) === Number(eu) || !String(c.vendedor || '').includes('/')) return '';
   const meu = _nomeNorm(S.cfg.usuario.vendedor || S.cfg.usuario.nome || '');

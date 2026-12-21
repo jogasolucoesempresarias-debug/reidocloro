@@ -44,11 +44,20 @@ def main():
             alertas.append('nunca houve carga do Athenas nesta base')
         else:
             em, ate, notas = _um(cur, "SELECT carregado_em, dados_ate, notas FROM athenas_carga ORDER BY id DESC LIMIT 1")
-            horas = (agora - em).total_seconds() / 3600
-            linhas.append(f"Última carga do Athenas: {em.astimezone(timezone(timedelta(hours=-3))):%d/%m %H:%M} "
-                          f"(há {horas:.0f} h) · notas no ERP até {ate:%d/%m/%Y} · {notas} notas lidas")
+            br = timezone(timedelta(hours=-3))
+            linhas.append(f"Última carga do Athenas com novidade: {em.astimezone(br):%d/%m %H:%M} "
+                          f"· notas no ERP até {ate:%d/%m/%Y} · {notas} notas lidas")
+            # a leitura de hora em hora que não acha nada novo não recarrega: deixa só a hora da conferência
+            conf = None
+            if _existe(cur, 'carga_parametro'):
+                r = _um(cur, "SELECT valor FROM carga_parametro WHERE chave = 'erp_conferido_em'")
+                conf = datetime.fromisoformat(r[0]) if r and r[0] else None
+            ultima = max(x for x in (em, conf) if x)
+            horas = (agora - ultima).total_seconds() / 3600
+            if conf and conf > em:
+                linhas.append(f"Última leitura do ERP (sem novidade): {conf.astimezone(br):%d/%m %H:%M}")
             if horas > 30:
-                alertas.append(f'a carga do Athenas não roda há {horas:.0f} h (ver /opt/sollis/athenas/carga.log)')
+                alertas.append(f'o ERP não é lido há {horas:.0f} h (ver /opt/sollis/athenas/carga.log)')
         # 2. a venda veio do ERP?
         fonte = None
         if _existe(cur, 'carga_parametro'):
@@ -59,12 +68,17 @@ def main():
             alertas.append('a venda das análises não veio do ERP (passo "venda pelo ERP" não rodou ou VENDAS_FONTE=planilha)')
         # 3. a venda
         n, total, de, ate_v = _um(cur, "SELECT count(*), sum(vlvenda), min(dtsaida), max(dtsaida) FROM faturamento_vendas")
+        # venda entre as empresas do grupo sai das análises (regra do cliente): também conta como "a venda chegou"
+        ate_todas = ate_v
+        if _existe(cur, 'faturamento_vendas_interna'):
+            ai = _um(cur, "SELECT max(dtsaida) FROM faturamento_vendas_interna")[0]
+            ate_todas = max(x for x in (ate_v, ai) if x) if (ate_v or ai) else None
         if not n:
             alertas.append('a tabela de vendas está VAZIA')
         else:
             linhas.append(f"Venda nas análises: {de:%d/%m/%Y} a {ate_v:%d/%m/%Y} · {_brl(total)} · {n} linhas")
             if _existe(cur, 'athenas_carga'):
-                atras = (ate - ate_v).days
+                atras = (ate - ate_todas).days
                 if atras > 0:
                     alertas.append(f'a venda vai até {ate_v:%d/%m}, mas o ERP tem notas até {ate:%d/%m} ({atras} dia(s) faltando)')
             cur.execute("""SELECT trim(codfilial::text), dtsaida, count(DISTINCT numtransvenda), sum(vlvenda)
@@ -84,7 +98,11 @@ def main():
             if sem_cli:
                 alertas.append(f'{sem_cli} nota(s) emitida(s) sem cliente casado — ficaram fora da venda')
         ns, vs = _um(cur, "SELECT count(DISTINCT numtransvenda), sum(vlvenda) FROM faturamento_vendas WHERE numtransvenda >= 900000000")
-        linhas.append(f"Serviços com NFS-e da prefeitura (pedidos do app faturados): {ns} · {_brl(vs)}")
+        linhas.append(f"Vendas pelo pedido do app (NFS-e da prefeitura e venda direta): {ns} · {_brl(vs)}")
+        nm, vm = _um(cur, "SELECT count(DISTINCT numtransvenda), sum(vlvenda) FROM faturamento_vendas "
+                          "WHERE numtransvenda >= 800000000 AND numtransvenda < 900000000")
+        if nm:
+            linhas.append(f"Vendas lançadas à mão (notas fora do ERP): {nm} · {_brl(vm)}")
         if _existe(cur, 'produto_extra'):
             pa = _um(cur, "SELECT count(*) FROM produto_extra WHERE codepto IS NULL")[0]
             linhas.append(f"Produtos novos do ERP sem divisão (Cadastros): {pa}")

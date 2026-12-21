@@ -422,16 +422,22 @@ def perfil_vendedor_row(codusur):
             "CIDADE": r[4], "ESTADO": r[5], "BLOQUEIO": r[6]}
 
 
-def categoria_clientes(codepto, limit, rbac=None):
-    """Top clientes de 1 depto (12m): [{CODCLI, CLIENTE, UF, CODUSUR, VendaCat, LucroCat}]. codepto 'null'=sem depto."""
-    d12 = hoje_analitico() - timedelta(days=365)
+def categoria_clientes(codepto, limit, rbac=None, periodo=None, codusurs=None):
+    """Top clientes de 1 depto (12m, ou o `periodo`): [{CODCLI, CLIENTE, UF, CODUSUR, VendaCat, LucroCat}].
+    codepto 'null'=sem depto; codusurs = só a venda destes vendedores."""
+    if periodo:
+        d12, d1 = periodo_sql(periodo)
+    else:
+        d12, d1 = hoje_analitico() - timedelta(days=365), hoje_analitico()
     w = escopo_where(rbac, "faturamento_vendas")
+    if codusurs is not None:
+        w += " AND codusur IN (" + (",".join(str(int(x)) for x in codusurs) or "-1") + ")"
     dim = "codepto IS NULL" if str(codepto) == "null" else f"codepto = {int(codepto)}"
     with analytics_conn() as c:
         cur = c.cursor()
         cur.execute(f"SELECT codcli, max(cliente), max(uf), max(codusur), {VB} v, {LUCRO} lu "
-                    f"FROM faturamento_vendas WHERE {dim} AND dtsaida>=%s{w} "
-                    f"GROUP BY codcli ORDER BY v DESC LIMIT %s", (d12, int(limit)))
+                    f"FROM faturamento_vendas WHERE {dim} AND dtsaida BETWEEN %s AND %s{w} "
+                    f"GROUP BY codcli ORDER BY v DESC LIMIT %s", (d12, d1, int(limit)))
         return [{"CODCLI": cc, "CLIENTE": cli, "UF": uf, "CODUSUR": cu,
                  "VendaCat": float(v), "LucroCat": float(lu)} for cc, cli, uf, cu, v, lu in cur.fetchall()]
 
@@ -707,6 +713,24 @@ def vendedores_por_divisao(rbac, periodo, codusurs):
         return [(cu, cd, float(v)) for cu, cd, v in cur.fetchall() if v]
 
 
+def venda_no_periodo(d0, d1, codusurs=None, empresa=None):
+    """Venda das análises (notas do ERP + vendas do app sem nota) entre d0 e d1: (valor, notas). Para o "Faturado"
+    da tela Pedidos ao lado do "A faturar". `codusurs` = vendedores (o dono da venda); `empresa` = codfilial."""
+    w, args = "", [d0, d1]
+    if codusurs is not None:
+        w += " AND codusur = ANY(%s)"
+        args.append([int(x) for x in codusurs])
+    if empresa:
+        w += " AND trim(codfilial::text) = %s"
+        args.append(str(int(empresa)))
+    with analytics_conn() as c:
+        cur = c.cursor()
+        cur.execute(f"""SELECT {VB}, count(DISTINCT numtransvenda) FILTER (WHERE codoper='S')
+                        FROM faturamento_vendas WHERE dtsaida BETWEEN %s AND %s{w}""", args)
+        v, n = cur.fetchone()
+        return float(v or 0), n or 0
+
+
 def clientes_da_divisao(rbac, periodo, codusurs, codepto=None):
     """Clientes que formam um valor da tabela vendedor × divisão. `codepto` None = todas; 'null' = sem divisão."""
     d0, d1 = periodo_sql(periodo)
@@ -789,13 +813,16 @@ def cohort_compras(periodo_meses=12):
 
 
 # ───────────────────────── Categorias (por departamento) ─────────────────────────
-def categorias_dados(rbac, codclis=None, periodo="12m"):
-    """[(codepto, venda_liq, lucro, clientes, produtos)] no período (padrão 12m). codclis = escopo de cadastro."""
+def categorias_dados(rbac, codclis=None, periodo="12m", codusurs=None):
+    """[(codepto, venda_liq, lucro, clientes, produtos)] no período (padrão 12m). codclis = escopo de cadastro;
+    codusurs = só a venda destes vendedores (filtro de vendedor da tela Categorias)."""
     d12, hoje = periodo_sql(periodo)
     w = escopo_where(rbac, "faturamento_vendas")
     if codclis is not None:
         ids = ",".join(str(int(x)) for x in codclis) or "-1"
         w += f" AND codcli IN ({ids})"
+    if codusurs is not None:
+        w += " AND codusur IN (" + (",".join(str(int(x)) for x in codusurs) or "-1") + ")"
     with analytics_conn() as c:
         cur = c.cursor()
         cur.execute(f"""SELECT codepto, {VB} venda,
