@@ -272,6 +272,11 @@ produto único; notas de serviço emitidas fora do Athenas não entram.
 dia, a da empresa vale mais que a das duas). Lucro e margem nas telas continuam escondidos com `SEM_CUSTO=1`.
 **Vínculo do cliente:** o código gravado para o CNPJ (`codigo_map` `doc:<cnpj>`) vale sempre, por cima dos votos das
 notas — a unidade separada à mão (filial do norte) não volta para a matriz.
+**Sugestão de custo** (21/12/2026): a leitura direta traz as compras de mercadoria (`athenas_compra`, bloco `#compras`)
+e a aba mostra, por produto e empresa, o preço da **última nota de compra** (valor do item ÷ quantidade, sem frete)
+com a nota de origem (número, data, fornecedor). Compra da outra empresa do grupo é preço interno: só aparece se não
+houver compra de fora, marcada. Nunca grava sozinha: "Usar esta sugestão" só preenche o formulário. Produto fabricado
+não tem compra — o custo dele é digitado.
 
 ### Regras do cliente (Cadastros, só admin)
 

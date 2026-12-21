@@ -115,13 +115,26 @@ def sql_devolucoes(desde):
             f"OR T.NOME CONTAINING 'ESTORNO NF');")
 
 
+def sql_compras(desde):
+    """Compra de mercadoria (entradas), item a item, com o fornecedor — a SUGESTÃO de custo da aba Custo dos produtos
+    (o preço da última compra, com a nota de origem). Material de consumo não entra."""
+    campos = ["E.IDMASTER", "E.NUMERODOCUMENTOFISCAL", "E.DATAMOVIMENTO", "T.NOME", "E.CODIGOPESSOA",
+              "COALESCE(NULLIF(TRIM(P.FANTASIA), ''), P.NOME)", "M.CODIGOPRODUTO", "M.QUANTIDADE", "M.VALORTOTAL"]
+    return (f"SELECT {_linha(campos)} FROM TABENTRADASAIDA E JOIN TABMOVPRODUTOS M ON M.IDMASTER = E.IDMASTER "
+            f"LEFT JOIN TABTIPOMOVIMENTO T ON T.CODIGO = E.CODIGOTIPOMOVIMENTO "
+            f"LEFT JOIN TABPESSOAS P ON P.CODIGO = E.CODIGOPESSOA "
+            f"WHERE E.TIPO = 'E' AND E.DATACANCELAMENTO IS NULL AND E.DATAMOVIMENTO >= '{desde}' "
+            f"AND T.NOME CONTAINING 'COMPRA DE MERCADORIA' AND M.QUANTIDADE > 0 AND M.VALORTOTAL > 0;")
+
+
 def sql_direto(desde):
     """As quatro consultas numa transação só, SOMENTE LEITURA e SNAPSHOT (a mesma foto do banco para notas e itens).
     Cada bloco é aberto por uma linha #nome; #fim prova que a leitura chegou até o final."""
     partes = ['SET BAIL ON;', 'SET HEADING OFF;', 'COMMIT;', 'SET TRANSACTION READ ONLY ISOLATION LEVEL SNAPSHOT;']
     for nome, sql in sqls(desde).items():
         partes += [f"SELECT '#{nome}' FROM RDB$DATABASE;", sql.replace('SET HEADING OFF;\n', '').strip()]
-    partes += ["SELECT '#devolucoes' FROM RDB$DATABASE;", sql_devolucoes(desde)]   # opcional (pode vir vazio)
+    partes += ["SELECT '#devolucoes' FROM RDB$DATABASE;", sql_devolucoes(desde)]   # opcionais (podem vir vazios)
+    partes += ["SELECT '#compras' FROM RDB$DATABASE;", sql_compras(desde)]
     return '\n'.join(partes + ["SELECT '#fim' FROM RDB$DATABASE;", 'COMMIT;', ''])
 
 
@@ -164,7 +177,7 @@ def exportar_direto(conexao, empresa, saida, desde='2024-01-01'):
         blocos = separar_direto(texto)
     except ValueError as e:
         raise SystemExit(f'empresa {empresa}: {e}') from None
-    for nome in ('notas', 'itens', 'clientes', 'produtos', 'devolucoes'):
+    for nome in ('notas', 'itens', 'clientes', 'produtos', 'devolucoes', 'compras'):
         if nome in blocos:
             (saida / f'{nome}_{empresa}.psv').write_text('\n'.join(blocos[nome]) + '\n', encoding='utf-8')
     print(f'empresa {empresa}: ' + ' · '.join(f'{len(blocos[n])} {n}' for n in ('notas', 'itens', 'clientes', 'produtos')))
@@ -242,6 +255,30 @@ def ler_devolucoes(pasta, regras):
                         'tipo_nome': tnome, 'codpessoa': codp, 'nota_original': int(o) if o else None,
                         'codproduto': codprod, 'qt': _dec(qt), 'valor': _dec(val)})
     return out if achou else None
+
+
+def ler_compras(pasta, regras):
+    """Compras de mercadoria (compras_<empresa>.psv). None = a leitura não trouxe o bloco: a base fica como está."""
+    out, achou = [], False
+    for emp_s in regras['empresas']:
+        emp = int(emp_s)
+        if not (Path(pasta) / f'compras_{emp}.psv').exists():
+            continue
+        achou = True
+        for idm, num, dmov, tnome, codp, forn, codprod, qt, val in _ler(pasta, 'compras', emp, 9):
+            out.append({'empresa': emp, 'idmaster': idm, 'numero': int(num) if num.isdigit() else None,
+                        'data': _data(dmov), 'tipo_nome': tnome, 'codpessoa': codp, 'fornecedor': forn,
+                        'codproduto': codprod, 'qt': _dec(qt), 'valor': _dec(val)})
+    return out if achou else None
+
+
+def gravar_compras(cur, compras):
+    cur.execute(DDL)
+    cur.execute("TRUNCATE athenas_compra")
+    cur.executemany("INSERT INTO athenas_compra VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                    [(c['empresa'], c['idmaster'], c['numero'], c['data'], c['tipo_nome'], c['codpessoa'],
+                      c['fornecedor'], c['codproduto'], c['qt'], c['valor']) for c in compras if c['data']])
+    return len(compras)
 
 
 def gravar_devolucoes(cur, devol):
@@ -389,6 +426,10 @@ CREATE TABLE IF NOT EXISTS athenas_produto (
 CREATE TABLE IF NOT EXISTS athenas_devolucao (
     empresa SMALLINT, idmaster TEXT, numero BIGINT, data DATE, tipo TEXT, tipo_nome TEXT, codpessoa TEXT,
     nota_original BIGINT, codproduto TEXT, qt NUMERIC(14,4), valor NUMERIC(14,2));
+-- compra de mercadoria (entradas), item a item: sugestão de custo (última compra) na aba Custo dos produtos
+CREATE TABLE IF NOT EXISTS athenas_compra (
+    empresa SMALLINT, idmaster TEXT, numero BIGINT, data DATE, tipo_nome TEXT, codpessoa TEXT, fornecedor TEXT,
+    codproduto TEXT, qt NUMERIC(14,4), valor NUMERIC(14,2));
 CREATE TABLE IF NOT EXISTS athenas_carga (
     id SERIAL PRIMARY KEY, carregado_em TIMESTAMPTZ NOT NULL DEFAULT NOW(), dados_ate DATE,
     notas INTEGER, clientes INTEGER, clientes_vinculados INTEGER, produtos INTEGER, produtos_vinculados INTEGER);
@@ -910,6 +951,9 @@ def main(argv):
                 devol = ler_devolucoes(argv[2], regras)
                 if devol is not None:
                     print(f"devoluções e estornos (itens): {gravar_devolucoes(cur, devol)}")
+                compras = ler_compras(argv[2], regras)
+                if compras is not None:
+                    print(f"compras de mercadoria (itens): {gravar_compras(cur, compras)}")
                 n = enriquecer(cur)
             c.commit()
             print(f"clientes das análises com cidade/UF do ERP: {n}")

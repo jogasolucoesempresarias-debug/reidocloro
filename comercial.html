@@ -109,11 +109,15 @@
       As vendas passam a levar o custo da data de cada nota em 1 a 2 minutos.</div>
     <div class="linha-ctl">
       <input type="text" id="qc" placeholder="Buscar produto ou grupo" style="flex:1;min-width:220px" autocomplete="off">
-      <select id="fcus"><option value="">Todos os produtos</option><option value="sem">Sem custo</option><option value="com">Com custo</option></select>
+      <select id="fcus"><option value="">Todos os produtos</option><option value="sem">Sem custo</option><option value="com">Com custo</option>
+        <option value="sug">Sem custo, com sugestão da última compra</option></select>
     </div>
     <div class="painel"><table>
-      <thead><tr><th>Produto</th><th class="num" id="thCustos">Custo hoje</th><th class="num">Varejo</th><th class="num" title="1 − custo ÷ preço de varejo da tabela">Margem s/ varejo</th><th>Desde</th></tr></thead>
-      <tbody id="tCustos"><tr><td colspan="5" class="vazio">Carregando…</td></tr></tbody></table></div>
+      <thead><tr><th>Produto</th><th class="num" id="thCustos">Custo hoje</th>
+        <th class="num" title="Sugestão: preço da última nota de compra no Athenas (abra o produto para ver a nota)">Última compra</th><th class="num">Varejo</th><th class="num" title="1 − custo ÷ preço de varejo da tabela">Margem s/ varejo</th><th>Desde</th></tr></thead>
+      <tbody id="tCustos"><tr><td colspan="6" class="vazio">Carregando…</td></tr></tbody></table></div>
+    <div class="dim" style="margin-top:8px">"Última compra" é só sugestão: o preço da última nota de compra do produto no Athenas, por
+      empresa, sem o frete. Nada é gravado sozinho — abra o produto, confira a nota de origem e use se fizer sentido.</div>
   </section>
 
   <section id="s_condicoes" hidden>
@@ -234,7 +238,7 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') fechar(); })
 // ── custo dos produtos ──
 async function carregarCustos() {
   try { const j = await api('/api/admin/custos'); CUSTOS = j.produtos; EMPRESAS = j.empresas; pintarCustos(); }
-  catch (e) { document.getElementById('tCustos').innerHTML = `<tr><td colspan="5" class="vazio">${esc(e.message)}</td></tr>`; }
+  catch (e) { document.getElementById('tCustos').innerHTML = `<tr><td colspan="6" class="vazio">${esc(e.message)}</td></tr>`; }
 }
 function custoHoje(p) {   // texto da coluna: o das duas empresas e, se houver, o de cada uma
   const partes = [];
@@ -242,21 +246,40 @@ function custoHoje(p) {   // texto da coluna: o das duas empresas e, se houver, 
   EMPRESAS.forEach(e => { const v = p.custo_empresa[e.codigo]; if (v != null && v !== p.custo) partes.push(`<span class="dim">${esc(e.nome)}</span> ${BRL(v)}`); });
   return partes.join('<br>') || '<span class="badge b-fora">sem custo</span>';
 }
+const nomeEmp = cod => (EMPRESAS.find(e => String(e.codigo) === String(cod)) || {}).nome || ('empresa ' + cod);
+const DIA_BR = s => s ? new Date(s + 'T12:00').toLocaleDateString('pt-BR') : '';
+function sugLista(p) {   // coluna "Última compra": uma linha por empresa (⚠ = conferir a unidade)
+  const s = Object.entries(p.sugestao || {});
+  if (!s.length) return '<span class="dim">—</span>';
+  return s.map(([e, v]) => `${v.conferir || v.grupo ? '⚠ ' : ''}${BRL(v.custo)}${s.length > 1 || EMPRESAS.length > 1 ? ` <span class="dim">${esc(nomeEmp(e))}</span>` : ''}`).join('<br>');
+}
+function usarSugestao(cod, emp) {
+  const p = CUSTOS.find(x => x.codprod === cod), v = ((p || {}).sugestao || {})[emp], f = document.getElementById('fc');
+  if (!v || !f) return;
+  f.custo.value = String(v.custo).replace('.', ',');
+  f.empresa.value = emp;
+  f.desde.value = v.data || f.desde.value;
+  f.motivo.value = `Última compra: NF nº ${v.numero || 's/n'} de ${DIA_BR(v.data)}${v.fornecedor ? ' (' + v.fornecedor + ')' : ''}`;
+  const m = document.getElementById('mc'); m.className = 'msg'; m.textContent = 'Preenchido com a sugestão. Confira e clique em Salvar custo.';
+  f.custo.focus();
+}
 function pintarCustos() {
   const q = document.getElementById('qc').value.trim().toLowerCase(), f = document.getElementById('fcus').value;
   const tem = p => p.custo != null || Object.values(p.custo_empresa).some(v => v != null);
-  const l = CUSTOS.filter(p => (!q || `${p.descricao} ${p.grupo || ''}`.toLowerCase().includes(q)) && (!f || (f === 'sem') !== tem(p)));
+  const temSug = p => Object.keys(p.sugestao || {}).length > 0;
+  const l = CUSTOS.filter(p => (!q || `${p.descricao} ${p.grupo || ''}`.toLowerCase().includes(q))
+    && (!f || (f === 'sug' ? !tem(p) && temSug(p) : (f === 'sem') !== tem(p))));
   let grupo, html = '';
   for (const p of l) {
     const g = p.na_tabela ? (p.grupo || 'Sem grupo') : 'Fora da tabela de preços';
-    if (g !== grupo) { grupo = g; html += `<tr class="grupo"><td colspan="5">${esc(g)}</td></tr>`; }
+    if (g !== grupo) { grupo = g; html += `<tr class="grupo"><td colspan="6">${esc(g)}</td></tr>`; }
     const ult = (p.historico || [])[0];
     html += `<tr class="lin" onclick="abrirCusto(${p.codprod})"><td><b>${esc(p.descricao)}</b> <span class="dim">${esc(p.unidade || '')}</span></td>
-      <td class="num">${custoHoje(p)}</td><td class="num">${BRL(p.varejo)}</td>
+      <td class="num">${custoHoje(p)}</td><td class="num">${sugLista(p)}</td><td class="num">${BRL(p.varejo)}</td>
       <td class="num">${p.margem_varejo == null ? '—' : (p.margem_varejo * 100).toLocaleString('pt-BR', {maximumFractionDigits: 1}) + '%'}</td>
       <td class="dim">${ult ? new Date(ult.desde + 'T12:00').toLocaleDateString('pt-BR') : ''}</td></tr>`;
   }
-  document.getElementById('tCustos').innerHTML = html || '<tr><td colspan="5" class="vazio">Nenhum produto.</td></tr>';
+  document.getElementById('tCustos').innerHTML = html || '<tr><td colspan="6" class="vazio">Nenhum produto.</td></tr>';
 }
 document.getElementById('qc').addEventListener('input', pintarCustos);
 document.getElementById('fcus').addEventListener('change', pintarCustos);
@@ -267,6 +290,15 @@ function abrirCusto(cod, msg, tipo) {
   const hoje = new Date().toISOString().slice(0, 10);
   document.getElementById('gaveta').innerHTML = `<button class="btn-sm fechar" onclick="fechar()">Fechar</button>
     <h3 style="font-size:1.15rem">${esc(p.descricao)}</h3><div class="dim">cód. ${p.codprod}${p.unidade ? ' · por ' + esc(p.unidade) : ''}${p.varejo != null ? ' · varejo ' + BRL(p.varejo) : ''}${p.ultimo_preco != null ? ' · último praticado ' + BRL(p.ultimo_preco) : ''}</div>
+    ${Object.keys(p.sugestao || {}).length ? `<div class="bloco"><h4>Sugestão: última compra no Athenas</h4>
+      ${Object.entries(p.sugestao).map(([e, v]) => `<div class="ev" style="display:flex;justify-content:space-between;gap:10px;align-items:center">
+        <div><b>${BRL(v.custo)}</b> por ${esc(p.unidade || 'unidade')} <span class="dim">· ${esc(nomeEmp(e))}</span>
+          <div class="dim">NF de compra nº ${esc(v.numero || 's/n')} de ${DIA_BR(v.data)}${v.fornecedor ? ' · ' + esc(v.fornecedor) : ''}
+            · ${NUM(v.qt, 3)} ${esc(p.unidade || 'un.')} na nota = ${BRL(v.valor)}</div>
+          ${v.grupo ? '<div style="color:var(--orange);font-size:.8rem">⚠ Comprado da outra empresa do grupo: é preço interno, não custo de fornecedor (não há compra de fora deste produto).</div>' : ''}
+          ${v.conferir ? '<div style="color:var(--orange);font-size:.8rem">⚠ Muito diferente do preço de venda: a nota pode estar em outra unidade (caixa, tambor, kg). Confira antes de usar.</div>' : ''}</div>
+        <button class="btn-sm" onclick="usarSugestao(${p.codprod}, '${esc(e)}')">Usar esta sugestão</button></div>`).join('')}
+      <div class="dim" style="margin-top:6px">Valor do item na nota ÷ quantidade, sem o frete (que vem em nota separada). Só preenche o formulário abaixo: grava quando você salvar.</div></div>` : ''}
     <div class="bloco"><h4>Informar custo</h4><form id="fc" class="grade" onsubmit="return false">
       <div><label>Custo (R$ por ${esc(p.unidade || 'unidade')})</label><input name="custo" inputmode="decimal" placeholder="ex.: 12,50"></div>
       <div><label>Vale a partir de</label><input name="desde" type="date" value="${hoje}"></div>

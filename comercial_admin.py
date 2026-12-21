@@ -362,6 +362,33 @@ def listar_custos(conn, produtos, empresas):
     return out
 
 
+def sugestoes_custo(ana_cur, nomes_grupo=()):
+    """SUGESTÃO de custo pela última compra de mercadoria no ERP (athenas_compra), por produto e empresa:
+    {codprod: {empresa: {custo, numero, data, fornecedor, qt, valor, grupo}}}. Nunca grava nada: a tela mostra a nota
+    de origem e quem quiser usa. Custo = valor do item ÷ quantidade (sem o frete, que vem em nota separada).
+    Compra de outra empresa do grupo (fornecedor com o nome de uma delas, `nomes_grupo`) é preço interno: só vale
+    quando não há compra de fornecedor de fora, e vem marcada (grupo=True)."""
+    pad = [f"%{n.strip()}%" for n in nomes_grupo if n and len(n.strip()) >= 4]
+    ana_cur.execute("SELECT to_regclass('athenas_compra') IS NOT NULL")
+    if not ana_cur.fetchone()[0]:
+        return {}
+    ana_cur.execute("""
+        WITH nota AS (SELECT ap.codprod, c.empresa, c.idmaster, min(c.numero) numero, min(c.data) data,
+                             min(c.fornecedor) fornecedor, sum(c.qt) qt, sum(c.valor) valor,
+                             coalesce(bool_or(c.fornecedor ILIKE ANY(%s)), false) grupo
+                      FROM athenas_compra c JOIN athenas_produto ap ON ap.empresa = c.empresa AND ap.codproduto = c.codproduto
+                      WHERE ap.codprod IS NOT NULL AND c.qt > 0 AND c.valor > 0
+                      GROUP BY ap.codprod, c.empresa, c.idmaster)
+        SELECT DISTINCT ON (codprod, empresa) codprod, empresa, numero, data, fornecedor, qt, valor, grupo
+        FROM nota ORDER BY codprod, empresa, grupo, data DESC, idmaster DESC""", (pad or ['-'],))
+    out = {}
+    for cp, emp, num, dia, forn, qt, val, grupo in ana_cur.fetchall():
+        out.setdefault(cp, {})[str(emp)] = {'custo': round(float(val) / float(qt), 4), 'numero': num,
+                                            'data': dia.isoformat() if dia else None, 'fornecedor': forn,
+                                            'qt': float(qt), 'valor': float(val), 'grupo': bool(grupo)}
+    return out
+
+
 def salvar_custo(conn, codprod, empresa, custo, desde, usuario, motivo=None, descricao=None, empresas=None):
     """Grava o custo a partir de `desde` (o mesmo produto/empresa/data é substituído). Vai para o registro."""
     c = _dec(custo, 'Custo')

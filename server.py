@@ -11575,6 +11575,8 @@ def api_admin_custos():
     emps = _empresas_nomes()
     with provider_sql.analytics_conn() as ac:
         cat = {p['codprod']: p for p in ped_mod.catalogo(ac, {})}
+        with ac.cursor() as acur:
+            sug = com_mod.sugestoes_custo(acur, list(emps.values()))   # última compra no ERP: só sugere, nunca grava
     c = _db_app()
     try:
         if request.method == 'POST':
@@ -11595,6 +11597,12 @@ def api_admin_custos():
         rows = com_mod.listar_custos(c, com_mod.listar_precos(c, cat), emps)
     finally:
         c.close()
+    for r in rows:
+        s_emp = sug.get(r['codprod']) or {}
+        preco = r.get('varejo') or r.get('ultimo_preco')
+        for v in s_emp.values():   # unidade da compra pode não ser a da venda: custo absurdo frente ao preço = conferir
+            v['conferir'] = bool(preco) and (v['custo'] >= preco or v['custo'] < preco * 0.05)
+        r['sugestao'] = s_emp
     return jsonify({'ok': True, 'produtos': rows, 'empresas': [{'codigo': k, 'nome': v} for k, v in emps.items()]})
 
 

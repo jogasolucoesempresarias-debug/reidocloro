@@ -222,3 +222,29 @@ def test_acesso_a_comissao(client, usuario_vendedor, usuario_supervisor, usuario
     assert client.post('/api/comissao/taxas', json={'codepto': 1, 'pct': 3, 'desde': '2099-01-01'}).status_code == 403
     assert client.post('/api/comissao/config', json={'vendedor_ve': True}).status_code == 403
     client.get('/logout')
+
+
+# ───────────────────────── sugestão de custo pela última compra ─────────────────────────
+
+def test_sugestao_de_custo_pela_ultima_compra(ana, tmp_path):  # noqa: F811
+    from carga import athenas
+    (tmp_path / 'compras_1.psv').write_text(
+        'C1|501|2026-11-03|COMPRA DE MERCADORIAS|F1|FORNECEDOR UM|X5|100|1000.00\n'
+        'C2|502|2026-12-01|COMPRA DE MERCADORIAS|F1|FORNECEDOR UM|X5|50|600.00\n'
+        'C3|900|2026-12-10|COMPRA DE MERCADORIAS|G1|EMPRESA TESTE GRUPO|X5|10|50.00\n', encoding='utf-8')
+    compras = athenas.ler_compras(tmp_path, {'empresas': {'1': {}}})
+    assert [(c['numero'], c['valor']) for c in compras] == [(501, Decimal('1000.00')), (502, Decimal('600.00')),
+                                                            (900, Decimal('50.00'))]
+    assert athenas.ler_compras(tmp_path / 'nada', {'empresas': {'1': {}}}) is None
+    assert "'#compras'" in athenas.sql_direto('2025-01-01')
+    with ana.cursor() as cur:
+        athenas.gravar_compras(cur, compras)
+        # a compra mais recente é da outra empresa do grupo (preço interno): vale a última de fornecedor de fora
+        s = com_mod.sugestoes_custo(cur, ['Empresa Teste Grupo'])
+        assert s[5]['1']['custo'] == 12.0 and s[5]['1']['numero'] == 502 and not s[5]['1']['grupo']
+        # sem o nome do grupo, a última nota é a que vale
+        assert com_mod.sugestoes_custo(cur)[5]['1']['numero'] == 900
+        cur.execute("DELETE FROM athenas_compra WHERE numero <> 900")
+        s = com_mod.sugestoes_custo(cur, ['Empresa Teste Grupo'])
+        assert s[5]['1']['grupo'] and s[5]['1']['custo'] == 5.0     # só compra do grupo: vem marcada
+    ana.rollback()
