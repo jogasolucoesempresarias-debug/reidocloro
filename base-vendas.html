@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>JOGA Analytics — Base de vendas</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="/static/joga-mark.svg" type="image/svg+xml">
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<script src="/static/fetch-resiliente.js"></script>
+<link rel="stylesheet" href="/static/tema.css">
+<script>try{var t=localStorage.getItem("joga:tema");if(t==="claro")document.documentElement.dataset.tema=t;}catch(e){}</script>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: 'DM Sans', sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; }
+  .top-bar { padding: 14px 26px; display: flex; justify-content: space-between; align-items: center;
+             gap: 16px; flex-wrap: wrap; border-bottom: 1px solid var(--border); background: rgba(var(--surface-rgb), 0.7); }
+  .top-bar .brand { display: flex; align-items: center; gap: 12px; }
+  .top-bar .brand .mark { width: 36px; height: 36px; border-radius: 8px; }
+  .top-bar h1 { font-size: 1.3rem; font-weight: 700; background: linear-gradient(135deg, var(--accent), var(--accent2));
+    -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+  .meta { font-size: 0.74rem; color: var(--text-dim); font-family: 'JetBrains Mono', monospace; }
+  .nav { display: flex; gap: 8px; flex-wrap: wrap; }
+  .btn-sm { padding: 7px 14px; background: var(--surface2); border: 1px solid var(--border); color: var(--text);
+    font-family: 'DM Sans', sans-serif; font-weight: 500; font-size: 0.78rem; border-radius: 7px; cursor: pointer;
+    text-decoration: none; display: inline-block; }
+  .btn-sm:hover { border-color: var(--accent); color: var(--accent); }
+  /* sem teto de largura: tela de tabela — tirar o zoom (Ctrl −) mostra mais colunas */
+  .container { padding: 22px 22px 40px; }
+  h2 { font-size: 1.3rem; margin-bottom: 4px; }
+  .sub { color: var(--text-dim); font-size: .85rem; margin-bottom: 14px; line-height: 1.5; max-width: 980px; }
+  .filtros { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px;
+    margin-bottom: 12px; display: flex; gap: 12px; align-items: end; flex-wrap: wrap; }
+  .campo { display: flex; flex-direction: column; gap: 5px; }
+  .campo label { font-size: .68rem; font-weight: 700; color: var(--text-dim); text-transform: uppercase; letter-spacing: .05em; }
+  .campo input { padding: 8px 12px; background: var(--surface2); border: 1px solid var(--border); border-radius: 8px;
+    color: var(--text); font-family: inherit; font-size: .85rem; }
+  .btn { padding: 9px 16px; background: var(--surface2); border: 1px solid var(--border); border-radius: 8px; color: var(--text);
+    font: inherit; font-weight: 600; font-size: .85rem; cursor: pointer; }
+  .btn:hover { border-color: var(--accent); color: var(--accent); }
+  .btn.pri { background: linear-gradient(135deg, var(--accent), var(--accent2)); border: none; color: var(--sobre-accent); font-weight: 700; }
+  .btn:disabled { opacity: .45; cursor: default; }
+  .info { margin-left: auto; font-size: .8rem; color: var(--text-dim); font-family: 'JetBrains Mono', monospace; }
+  .info b { color: var(--accent); }
+  .dica { font-size: .78rem; color: var(--text-dim); margin: 0 0 12px; }
+  .status { padding: 30px; text-align: center; color: var(--text-dim); }
+  .status.erro { color: var(--red); }
+  .tabela-wrapper { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; overflow: auto;
+    max-height: calc(100vh - 250px); }
+  table.dados { border-collapse: collapse; font-size: .78rem; white-space: nowrap; }
+  table.dados thead th { padding: 10px 12px; text-align: left; background: var(--surface2); color: var(--text-dim);
+    font-size: .7rem; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; border-bottom: 1px solid var(--border);
+    position: sticky; top: 0; z-index: 2; }
+  table.dados tbody td { padding: 7px 12px; border-bottom: 1px solid var(--border); font-size: .78rem; }
+  table.dados tbody tr:hover td { background: var(--surface2); }
+  td.num { text-align: right; font-family: 'JetBrains Mono', monospace; }
+  td.obs { white-space: normal; min-width: 220px; max-width: 360px; color: var(--text-dim); }
+  td.grupo { color: var(--orange); }
+</style>
+</head>
+<!-- A planilha "Controle de Vendas" do administrativo, linha a linha (rota /api/base-vendas). Filtro e ordenação estilo
+     Excel no cabeçalho de cada coluna: static/report-filter.js (o mesmo da Tabela Auditoria). Sem dado embutido. -->
+<body data-page="base-vendas">
+<div class="top-bar" data-joga-header data-titulo="Base de vendas"></div>
+<script src="/static/joga-header.js"></script>
+
+<div class="container">
+  <h2>Base de vendas</h2>
+  <div class="sub">A lista da planilha de controle de vendas, linha a linha, montada sozinha a partir das notas do Athenas
+    (e das vendas pelo app). Prazo, vencimentos e modalidade vêm do financeiro do Athenas. "Lote" e "Cobrança" não aparecem:
+    no Athenas da Sollis o lote vem vazio e o recebimento não tem baixa.</div>
+  <div class="filtros">
+    <div class="campo"><label>De</label><input type="date" id="de"></div>
+    <div class="campo"><label>Até</label><input type="date" id="ate"></div>
+    <button class="btn pri" onclick="carregar()">Aplicar</button>
+    <button class="btn" onclick="exportar()">Baixar para o Excel</button>
+    <button class="btn" id="btnLimpar" onclick="rf && rf.clearFilters()" disabled>Limpar filtros</button>
+    <div class="info" id="info"></div>
+  </div>
+  <div class="dica">💡 Clique no cabeçalho de qualquer coluna (▾) para <b>filtrar e ordenar</b> como no Excel. "Baixar para o Excel"
+    leva só o que está filtrado.</div>
+  <div id="conteudo"><div class="status">Carregando…</div></div>
+</div>
+
+<script src="/static/report-filter.js"></script>
+<script>
+const COLS_NUM = ['Vr. Un.', 'Qtd', 'Valor Total'];
+const COLS_DATA = ['Mês', 'Data'];
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+const NUM = (v, d = 2) => v == null ? '' : Number(v).toLocaleString('pt-BR', {minimumFractionDigits: d, maximumFractionDigits: d});
+const QTD = v => v == null ? '' : Number(v).toLocaleString('pt-BR', {maximumFractionDigits: 3});
+const fmtData = v => v ? `${String(v).slice(8, 10)}/${String(v).slice(5, 7)}/${String(v).slice(0, 4)}` : '';
+const MESES = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
+const fmtMes = v => v ? `${MESES[Number(String(v).slice(5, 7)) - 1]}/${String(v).slice(0, 4)}` : '';
+let dados = {cols: [], data: []};
+let rf = null;
+
+function renderTabela(cols, rows) {
+  if (!rows.length) { document.getElementById('conteudo').innerHTML = '<div class="status">Nenhuma venda no período (ou nos filtros).</div>'; return; }
+  const cel = (c, v) => {
+    if (c === 'Mês') return `<td>${fmtMes(v)}</td>`;
+    if (c === 'Data') return `<td>${fmtData(v)}</td>`;
+    if (c === 'Qtd') return `<td class="num">${QTD(v)}</td>`;
+    if (c === 'Vr. Un.') return `<td class="num">${NUM(v)}</td>`;
+    if (c === 'Valor Total') return `<td class="num">${NUM(v)}</td>`;
+    if (c === 'OBS') return `<td class="obs">${esc(v)}</td>`;
+    if (c === 'Grupo') return `<td class="grupo">${esc(v)}</td>`;
+    return `<td>${esc(v)}</td>`;
+  };
+  // até 3.000 linhas na tela (o filtro e o "Baixar para o Excel" usam todas)
+  const mostrar = rows.slice(0, 3000);
+  document.getElementById('conteudo').innerHTML = `<div class="tabela-wrapper"><table class="dados">
+    <thead><tr>${cols.map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead>
+    <tbody>${mostrar.map(r => `<tr>${cols.map(c => cel(c, r[c])).join('')}</tr>`).join('')}</tbody></table></div>`
+    + (rows.length > mostrar.length ? `<div class="dica" style="margin-top:8px">Mostrando ${mostrar.length.toLocaleString('pt-BR')} de
+      ${rows.length.toLocaleString('pt-BR')} linhas — filtre ou baixe para o Excel para ver todas.</div>` : '');
+}
+function infoBar(view) {
+  const tot = view.reduce((s, r) => s + Number(r['Valor Total'] || 0), 0);
+  const notas = new Set(view.map(r => r['Empresa'] + '|' + r['NF'])).size;
+  document.getElementById('info').innerHTML = `${view.length.toLocaleString('pt-BR')} linhas · ${notas.toLocaleString('pt-BR')} notas · `
+    + `Total <b>R$ ${NUM(tot)}</b>`;
+}
+async function carregar() {
+  const de = document.getElementById('de').value, ate = document.getElementById('ate').value;
+  document.getElementById('conteudo').innerHTML = '<div class="status">Carregando…</div>';
+  try {
+    const r = await fetch(`/api/base-vendas?de=${de}&ate=${ate}`, {credentials: 'same-origin'});
+    const j = await r.json();
+    if (!r.ok || !j.ok) throw new Error(j.error || ('Erro ' + r.status));
+    dados = {cols: j.colunas, data: j.linhas};
+    rf.setColumns(j.colunas);
+    rf.refresh();
+  } catch (e) {
+    document.getElementById('conteudo').innerHTML = `<div class="status erro">${esc(e.message)}</div>`;
+  }
+}
+function exportar() { if (rf) rf.exportarCsvView(); }
+
+const hoje = new Date();
+const iso = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+document.getElementById('de').value = `${hoje.getFullYear()}-01-01`;
+document.getElementById('ate').value = iso(hoje);
+rf = ReportFilter.init({
+  getData: () => dados, renderTabela, colsMoeda: COLS_NUM, colsData: COLS_DATA, fmtData,
+  defaultSort: {col: 'Data', dir: 'desc'}, onView: infoBar, limparBtnId: 'btnLimpar', csvNome: 'base_de_vendas',
+});
+carregar();
+</script>
+</body>
+</html>

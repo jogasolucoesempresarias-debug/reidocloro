@@ -349,6 +349,17 @@ parte da comissão e precisa de autorização. O app avisa no item e no envio; o
 "Autorizar preço" (`/api/faturamento/pedidos/<id>/autorizar`), com evento no histórico do pedido. Ao autorizar,
 o admin escolhe quanto a comissão dos itens abaixo do limite cai: **1/3 ou 1/2** (`pedido.comissao_reducao`).
 
+### Base de vendas (tela `/base-vendas`, 21/12/2026)
+
+A lista da planilha "Controle de Vendas" do administrativo, linha a linha (Mês, Data, NF, Empresa, Cliente, Grupo,
+Divisão, Produto, Vr. Un., Qtd, Un., Valor Total, Prazo, Venc., Modal., Vendedor, OBS), com filtro e ordenação estilo
+Excel no cabeçalho de cada coluna (`static/report-filter.js`, cópia da Tabela Auditoria) e "Baixar para o Excel" (CSV
+do que está filtrado). Venda das análises + venda para empresa do grupo (coluna Grupo). Prazo, vencimentos, modalidade,
+romaneio e observação vêm da nota do ERP (`athenas_nota_extra`, bloco `#notas_extra` da leitura direta); venda pelo
+app pega prazo e observação do pedido. "Rom." só aparece se algum romaneio vier preenchido. Lote e Cobrança não
+existem no Athenas da Sollis (lote vazio; parcela sem baixa). Vendedor vê só as dele (e da dupla); respeita o seletor
+de empresa do topo.
+
 ### Comissão de vendas (`comissao.py`, tela `/comissao`, 21/12/2026)
 
 Regras combinadas com a Sollis (detalhes no topo de `comissao.py`):

@@ -127,6 +127,20 @@ def sql_compras(desde):
             f"AND T.NOME CONTAINING 'COMPRA DE MERCADORIA' AND M.QUANTIDADE > 0 AND M.VALORTOTAL > 0;")
 
 
+def sql_notas_extra(desde):
+    """Por nota de saída, o que a "base de vendas" (igual à planilha do administrativo) mostra e as notas não trazem:
+    romaneio, prazo (forma de pagamento), observação, vencimentos das parcelas e modalidade (boleto, dinheiro…)."""
+    parc = ("FROM TABLNCFINANCEIRO F JOIN TABLNCPARCFINANCEIRO P ON P.IDMASTER = F.IDMASTER "
+            "{} WHERE F.IDMASTER = E.IDMASTER")
+    campos = ["E.IDMASTER", "E.CODIGOROMANEIO", "FP.NOME", "SUBSTRING(E.OBSERVACOES FROM 1 FOR 300)",
+              f"(SELECT LIST(CAST(P.DATAVENCIMENTO AS VARCHAR(10)), ',') {parc.format('')})",
+              f"(SELECT LIST(DISTINCT TD.NOME, ',') "
+              f"{parc.format('LEFT JOIN TABTIPODOCUMENTO TD ON TD.CODIGO = P.CODIGOTIPODOCUMENTO')})"]
+    return (f"SELECT {_linha(campos)} FROM TABENTRADASAIDA E "
+            f"LEFT JOIN TABFORMAPAGAMENTO FP ON FP.CODIGO = E.CODIGOFORMAPAGAMENTO "
+            f"WHERE E.TIPO = 'S' AND E.DATAMOVIMENTO >= '{desde}';")
+
+
 def sql_direto(desde):
     """As quatro consultas numa transação só, SOMENTE LEITURA e SNAPSHOT (a mesma foto do banco para notas e itens).
     Cada bloco é aberto por uma linha #nome; #fim prova que a leitura chegou até o final."""
@@ -135,6 +149,7 @@ def sql_direto(desde):
         partes += [f"SELECT '#{nome}' FROM RDB$DATABASE;", sql.replace('SET HEADING OFF;\n', '').strip()]
     partes += ["SELECT '#devolucoes' FROM RDB$DATABASE;", sql_devolucoes(desde)]   # opcionais (podem vir vazios)
     partes += ["SELECT '#compras' FROM RDB$DATABASE;", sql_compras(desde)]
+    partes += ["SELECT '#notas_extra' FROM RDB$DATABASE;", sql_notas_extra(desde)]
     return '\n'.join(partes + ["SELECT '#fim' FROM RDB$DATABASE;", 'COMMIT;', ''])
 
 
@@ -177,7 +192,7 @@ def exportar_direto(conexao, empresa, saida, desde='2024-01-01'):
         blocos = separar_direto(texto)
     except ValueError as e:
         raise SystemExit(f'empresa {empresa}: {e}') from None
-    for nome in ('notas', 'itens', 'clientes', 'produtos', 'devolucoes', 'compras'):
+    for nome in ('notas', 'itens', 'clientes', 'produtos', 'devolucoes', 'compras', 'notas_extra'):
         if nome in blocos:
             (saida / f'{nome}_{empresa}.psv').write_text('\n'.join(blocos[nome]) + '\n', encoding='utf-8')
     print(f'empresa {empresa}: ' + ' · '.join(f'{len(blocos[n])} {n}' for n in ('notas', 'itens', 'clientes', 'produtos')))
@@ -270,6 +285,30 @@ def ler_compras(pasta, regras):
                         'data': _data(dmov), 'tipo_nome': tnome, 'codpessoa': codp, 'fornecedor': forn,
                         'codproduto': codprod, 'qt': _dec(qt), 'valor': _dec(val)})
     return out if achou else None
+
+
+def ler_notas_extra(pasta, regras):
+    """notas_extra_<empresa>.psv. None = a leitura não trouxe o bloco: a base fica como está."""
+    out, achou = [], False
+    for emp_s in regras['empresas']:
+        emp = int(emp_s)
+        if not (Path(pasta) / f'notas_extra_{emp}.psv').exists():
+            continue
+        achou = True
+        for idm, rom, prazo, obs, venc, modal in _ler(pasta, 'notas_extra', emp, 6):
+            out.append({'empresa': emp, 'idmaster': idm, 'romaneio': rom or None, 'prazo': prazo or None,
+                        'obs': obs or None, 'vencimentos': ','.join(sorted(v for v in venc.split(',') if v)) or None,
+                        'modalidade': modal or None})
+    return out if achou else None
+
+
+def gravar_notas_extra(cur, extras):
+    cur.execute(DDL)
+    cur.execute("TRUNCATE athenas_nota_extra")
+    cur.executemany("INSERT INTO athenas_nota_extra VALUES (%s,%s,%s,%s,%s,%s,%s)",
+                    [(x['empresa'], x['idmaster'], x['romaneio'], x['prazo'], x['obs'], x['vencimentos'], x['modalidade'])
+                     for x in extras])
+    return len(extras)
 
 
 def gravar_compras(cur, compras):
@@ -457,6 +496,9 @@ CREATE TABLE IF NOT EXISTS athenas_compra (
 CREATE TABLE IF NOT EXISTS athenas_estornada (
     empresa SMALLINT, idmaster TEXT, numero BIGINT, data DATE, valor NUMERIC(14,2), estorno_numero BIGINT,
     estorno_data DATE);
+-- por nota de saída: romaneio, prazo, observação, vencimentos ('AAAA-MM-DD,…') e modalidade — base de vendas
+CREATE TABLE IF NOT EXISTS athenas_nota_extra (
+    empresa SMALLINT, idmaster TEXT, romaneio TEXT, prazo TEXT, obs TEXT, vencimentos TEXT, modalidade TEXT);
 CREATE TABLE IF NOT EXISTS athenas_carga (
     id SERIAL PRIMARY KEY, carregado_em TIMESTAMPTZ NOT NULL DEFAULT NOW(), dados_ate DATE,
     notas INTEGER, clientes INTEGER, clientes_vinculados INTEGER, produtos INTEGER, produtos_vinculados INTEGER);
@@ -980,6 +1022,9 @@ def main(argv):
                     print(f"devoluções e estornos (itens): {gravar_devolucoes(cur, devol)}")
                     ne, ve = marcar_estornadas(cur)
                     print(f"notas de venda desfeitas por estorno de NF-e (saem das vendas): {ne} · R$ {ve:,.2f}")
+                extras = ler_notas_extra(argv[2], regras)
+                if extras is not None:
+                    print(f"prazo, vencimentos e modalidade (notas): {gravar_notas_extra(cur, extras)}")
                 compras = ler_compras(argv[2], regras)
                 if compras is not None:
                     print(f"compras de mercadoria (itens): {gravar_compras(cur, compras)}")

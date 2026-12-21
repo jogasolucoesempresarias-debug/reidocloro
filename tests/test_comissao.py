@@ -275,3 +275,17 @@ def test_estorno_de_mesmo_valor_tira_a_nota_das_vendas(ana):  # noqa: F811
         assert [r[0] for r in cur.fetchall()] == [701]
         assert athenas.marcar_estornadas(cur) == (0, Decimal(0))   # já cancelada: não conta de novo
     ana.rollback()
+
+
+# ───────────────────────── base de vendas: prazo, vencimentos e modalidade da nota ─────────────────────────
+
+def test_le_prazo_vencimentos_e_modalidade(tmp_path):
+    from carga import athenas
+    (tmp_path / 'notas_extra_1.psv').write_text(
+        'N1||30 / 60 DIAS||2026-11-30,2026-10-31|BOLETO BANCÁRIO\n'
+        'N2|R7|A VISTA|entregar na portaria||DINHEIRO\n', encoding='utf-8')
+    x = athenas.ler_notas_extra(tmp_path, {'empresas': {'1': {}}})
+    assert x[0]['vencimentos'] == '2026-10-31,2026-11-30' and x[0]['prazo'] == '30 / 60 DIAS' and x[0]['romaneio'] is None
+    assert (x[1]['romaneio'], x[1]['obs'], x[1]['vencimentos'], x[1]['modalidade']) == ('R7', 'entregar na portaria', None, 'DINHEIRO')
+    assert athenas.ler_notas_extra(tmp_path / 'nada', {'empresas': {'1': {}}}) is None
+    assert "'#notas_extra'" in athenas.sql_direto('2025-01-01')

@@ -31,6 +31,7 @@
       { href: '/pedidos', rotulo: 'Pedidos', ic: '🛒' },
       { href: '/metas', rotulo: 'Metas', ic: '🎯' },
       { href: '/comissao', rotulo: 'Comissão', ic: '💰', comissao: true },
+      { href: '/base-vendas', rotulo: 'Base de vendas', ic: '📋' },
       { href: '/carteira', rotulo: 'Carteira', ic: '👥' },
       { href: '/vendedores', rotulo: 'Vendedores', ic: '👔', exceto: ['vendedor'] },
     ] },

@@ -11634,6 +11634,104 @@ def api_admin_alteracoes():
     return jsonify({'ok': True, 'alteracoes': rows})
 
 
+# ══════════════════════════ Base de vendas (/base-vendas) ══════════════════════════
+# A lista da planilha "Controle de Vendas" do administrativo, linha a linha, com filtro estilo Excel em cada coluna
+# (static/report-filter.js, o mesmo da Tabela Auditoria). Venda das análises (faturamento_vendas) + a venda para empresa
+# do grupo (faturamento_vendas_interna, coluna "Grupo"). Prazo, vencimentos, modalidade, romaneio e observação vêm da
+# nota do ERP (athenas_nota_extra); venda pelo pedido do app (NFS-e, venda direta) pega prazo e observação do pedido.
+# Vendedor vê só as dele. "Lote" e "Cobrança" da planilha não existem no Athenas da Sollis (lote vazio, recebimento
+# sem baixa).
+
+@app.route('/base-vendas')
+@login_required
+def base_vendas_page():
+    return send_from_directory('.', 'base-vendas.html')
+
+
+@app.route('/api/base-vendas')
+@login_required
+def api_base_vendas():
+    from datetime import date as _date
+    try:
+        ate = _date.fromisoformat(request.args['ate']) if request.args.get('ate') else datetime.now().date()
+        de = _date.fromisoformat(request.args['de']) if request.args.get('de') else ate.replace(month=1, day=1)
+    except ValueError:
+        return jsonify({'ok': False, 'error': 'Data inválida'}), 400
+    if (ate - de).days > 800:
+        return jsonify({'ok': False, 'error': 'Período máximo: 2 anos'}), 400
+    filtro, args = '', []
+    if session.get('role') == 'vendedor':
+        filtro, args = ' AND codusur = ANY(%s)', [_meus_codusur() or [-1]]
+    elif session.get('role') == 'supervisor' and _session_supervisores():
+        filtro, args = ' AND codsupervisor = ANY(%s)', [[int(x) for x in _session_supervisores()]]
+    if _empresa_req() is not None:      # seletor Ambas / Sollis / Active do topo
+        filtro, args = filtro + ' AND codfilial = %s', args + [str(_empresa_req())]
+    emps = _empresas_nomes()
+    campos = "numtransvenda, numnota, codfilial, dtsaida, codcli, cliente, codepto, codprod, descricao, qt, vlvenda, codusur"
+    with provider_sql.analytics_conn() as ac, ac.cursor() as cur:
+        cur.execute("SELECT to_regclass('faturamento_vendas_interna') IS NOT NULL, "
+                    "to_regclass('athenas_nota_extra') IS NOT NULL AND to_regclass('athenas_nota') IS NOT NULL")
+        tem_int, tem_extra = cur.fetchone()
+        uniao = f"SELECT {campos}, false AS grupo FROM faturamento_vendas WHERE dtsaida BETWEEN %s AND %s{filtro}"
+        a = [de, ate] + args
+        if tem_int:
+            uniao += f" UNION ALL SELECT {campos}, true FROM faturamento_vendas_interna WHERE dtsaida BETWEEN %s AND %s{filtro}"
+            a += [de, ate] + args
+        extra = ("""LEFT JOIN LATERAL (SELECT x.romaneio, x.prazo, x.obs, x.vencimentos, x.modalidade
+                                       FROM athenas_nota n JOIN athenas_nota_extra x
+                                         ON x.empresa = n.empresa AND x.idmaster = n.idmaster
+                                       WHERE n.empresa::text = v.codfilial AND n.numero = v.numnota AND n.venda
+                                         AND NOT coalesce(n.cancelada, false) LIMIT 1) x ON coalesce(v.numnota, 0) > 0"""
+                 if tem_extra else "LEFT JOIN LATERAL (SELECT NULL::text romaneio, NULL::text prazo, NULL::text obs, "
+                                   "NULL::text vencimentos, NULL::text modalidade) x ON true")
+        cur.execute(f"""SELECT v.numtransvenda, v.numnota, v.codfilial, v.dtsaida, v.cliente, d.descricao, v.descricao,
+                               v.qt, v.vlvenda, p.embalagem, u.nome, v.grupo, x.romaneio, x.prazo, x.obs, x.vencimentos,
+                               x.modalidade
+                        FROM ({uniao}) v
+                        LEFT JOIN pcdepto d ON d.codepto = v.codepto
+                        LEFT JOIN pcprodut p ON p.codprod = v.codprod
+                        LEFT JOIN pcusuari u ON u.codusur = v.codusur
+                        {extra}
+                        ORDER BY v.dtsaida DESC, v.numnota DESC""", a)
+        linhas = cur.fetchall()
+    # venda pelo pedido do app (numtransvenda = 900 mi + id): prazo e observação do pedido
+    pids = {int(r[0]) - 900_000_000 for r in linhas if r[0] and int(r[0]) >= 900_000_000}
+    peds = {}
+    if pids:
+        c = _db_app()
+        try:
+            with c.cursor() as cur:
+                cur.execute("SELECT id, prazo, a_vista, observacao, venda_direta FROM pedido WHERE id = ANY(%s)", (list(pids),))
+                peds = {i: (pz, av, ob, vd) for i, pz, av, ob, vd in cur.fetchall()}
+        finally:
+            c.close()
+
+    def dia_br(iso):
+        return f'{iso[8:10]}/{iso[5:7]}/{iso[:4]}'
+    out, tem_rom = [], False
+    for (nt, nn, fil, dia, cli, div, prod, qt, vl, un, vend, grupo, rom, prazo, obs, venc, modal) in linhas:
+        ped = peds.get(int(nt) - 900_000_000) if nt and int(nt) >= 900_000_000 else None
+        if ped:
+            pz, av, ob, vd = ped
+            prazo = 'À VISTA' if av else (f'{pz} DIAS' if pz and str(pz).isdigit() else pz)
+            obs = ob or obs
+            modal = modal or ('Venda direta' if vd else None)
+        qt_f, vl_f = float(qt or 0), float(vl or 0)
+        tem_rom = tem_rom or bool(rom)
+        out.append({'Mês': dia.replace(day=1).isoformat() if dia else None, 'Data': dia.isoformat() if dia else None,
+                    'Rom.': rom or '', 'NF': (str(nn) if nn else ('venda direta' if ped and ped[3] else '')),
+                    'Empresa': emps.get(int(fil)) if str(fil or '').isdigit() else (fil or ''),
+                    'Cliente': cli or '', 'Grupo': 'empresa do grupo' if grupo else '', 'Divisão': div or '',
+                    'Produto': prod or '', 'Vr. Un.': round(vl_f / qt_f, 4) if qt_f else None, 'Qtd': qt_f,
+                    'Un.': un or '', 'Valor Total': round(vl_f, 2), 'Prazo': prazo or '',
+                    'Venc.': ', '.join(dia_br(v) for v in (venc or '').split(',') if len(v) == 10),
+                    'Modal.': (modal or '').title(), 'Vendedor': (vend or '').strip().title(), 'OBS': obs or ''})
+    colunas = ['Mês', 'Data'] + (['Rom.'] if tem_rom else []) + ['NF', 'Empresa', 'Cliente', 'Grupo', 'Divisão',
+                                                                'Produto', 'Vr. Un.', 'Qtd', 'Un.', 'Valor Total',
+                                                                'Prazo', 'Venc.', 'Modal.', 'Vendedor', 'OBS']
+    return jsonify({'ok': True, 'de': de.isoformat(), 'ate': ate.isoformat(), 'colunas': colunas, 'linhas': out})
+
+
 # ══════════════════════════ Comissão de vendas (/comissao) ══════════════════════════
 # Regras em comissao.py. Admin e supervisor veem tudo e decidem a redução do item abaixo do limite; só o admin
 # mexe em taxa, "sem participação", fecha/reabre o mês e libera a visão do vendedor. O vendedor vê só a PRÓPRIA
