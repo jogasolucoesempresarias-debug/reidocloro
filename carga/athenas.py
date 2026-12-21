@@ -281,6 +281,29 @@ def gravar_compras(cur, compras):
     return len(compras)
 
 
+def marcar_estornadas(cur):
+    """Nota de venda desfeita por ESTORNO DE NF-E (passou o prazo de cancelar; o ERP lança uma entrada de estorno que
+    aponta a nota) = nota cancelada: sai das vendas, da comissão e do vínculo com o pedido. Só quando o estorno é do
+    MESMO valor dos itens da nota (±1%, mín. R$ 1) — número de nota digitado errado no estorno não derruba venda.
+    A lista fica em athenas_estornada. Devolve (notas, valor)."""
+    cur.execute(DDL)
+    cur.execute("TRUNCATE athenas_estornada")
+    cur.execute("""
+        INSERT INTO athenas_estornada (empresa, idmaster, numero, data, valor, estorno_numero, estorno_data)
+        SELECT DISTINCT ON (n.empresa, n.idmaster) n.empresa, n.idmaster, n.numero, n.data, it.valor, e.numero, e.data
+        FROM (SELECT empresa, idmaster, min(numero) numero, min(data) data, min(nota_original) orig, sum(valor) valor
+              FROM athenas_devolucao WHERE tipo = 'estorno' AND nota_original IS NOT NULL GROUP BY 1, 2) e
+        JOIN athenas_nota n ON n.empresa = e.empresa AND n.numero = e.orig AND n.venda AND NOT coalesce(n.cancelada, false)
+        JOIN (SELECT empresa, idmaster, sum(valor) valor FROM athenas_item GROUP BY 1, 2) it
+          ON it.empresa = n.empresa AND it.idmaster = n.idmaster
+        WHERE abs(it.valor - e.valor) <= greatest(1, it.valor * 0.01)
+        ORDER BY n.empresa, n.idmaster, e.data""")
+    cur.execute("""UPDATE athenas_nota n SET cancelada = true FROM athenas_estornada x
+                   WHERE x.empresa = n.empresa AND x.idmaster = n.idmaster""")
+    cur.execute("SELECT count(*), coalesce(sum(valor), 0) FROM athenas_estornada")
+    return cur.fetchone()
+
+
 def gravar_devolucoes(cur, devol):
     cur.execute(DDL)
     cur.execute("TRUNCATE athenas_devolucao")
@@ -430,6 +453,10 @@ CREATE TABLE IF NOT EXISTS athenas_devolucao (
 CREATE TABLE IF NOT EXISTS athenas_compra (
     empresa SMALLINT, idmaster TEXT, numero BIGINT, data DATE, tipo_nome TEXT, codpessoa TEXT, fornecedor TEXT,
     codproduto TEXT, qt NUMERIC(14,4), valor NUMERIC(14,2));
+-- nota de venda desfeita por estorno de NF-e de mesmo valor (marcar_estornadas): tratada como cancelada
+CREATE TABLE IF NOT EXISTS athenas_estornada (
+    empresa SMALLINT, idmaster TEXT, numero BIGINT, data DATE, valor NUMERIC(14,2), estorno_numero BIGINT,
+    estorno_data DATE);
 CREATE TABLE IF NOT EXISTS athenas_carga (
     id SERIAL PRIMARY KEY, carregado_em TIMESTAMPTZ NOT NULL DEFAULT NOW(), dados_ate DATE,
     notas INTEGER, clientes INTEGER, clientes_vinculados INTEGER, produtos INTEGER, produtos_vinculados INTEGER);
@@ -951,6 +978,8 @@ def main(argv):
                 devol = ler_devolucoes(argv[2], regras)
                 if devol is not None:
                     print(f"devoluções e estornos (itens): {gravar_devolucoes(cur, devol)}")
+                    ne, ve = marcar_estornadas(cur)
+                    print(f"notas de venda desfeitas por estorno de NF-e (saem das vendas): {ne} · R$ {ve:,.2f}")
                 compras = ler_compras(argv[2], regras)
                 if compras is not None:
                     print(f"compras de mercadoria (itens): {gravar_compras(cur, compras)}")

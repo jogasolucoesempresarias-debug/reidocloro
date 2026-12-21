@@ -248,3 +248,30 @@ def test_sugestao_de_custo_pela_ultima_compra(ana, tmp_path):  # noqa: F811
         s = com_mod.sugestoes_custo(cur, ['Empresa Teste Grupo'])
         assert s[5]['1']['grupo'] and s[5]['1']['custo'] == 5.0     # só compra do grupo: vem marcada
     ana.rollback()
+
+
+# ───────────────────────── nota desfeita por estorno de NF-e ─────────────────────────
+
+def test_estorno_de_mesmo_valor_tira_a_nota_das_vendas(ana):  # noqa: F811
+    from carga import athenas
+    d = date.today() - timedelta(days=20)
+    with ana.cursor() as cur:
+        cur.execute(athenas.DDL)
+        cur.execute("""INSERT INTO athenas_nota VALUES
+                         (1, 'N1', 700, false, %s, 68, 'VENDA', true, false, 500, 'P1', 10, '1'),
+                         (1, 'N2', 701, false, %s, 68, 'VENDA', true, false, 300, 'P1', 10, '1');
+                       INSERT INTO athenas_item VALUES (1, 'N1', 'X5', 5, 10, 500, 50), (1, 'N2', 'X5', 5, 6, 300, 50);""",
+                    (d, d))
+        # estorno da 700 com o mesmo valor; o da 701 aponta a nota certa mas com outro valor (número digitado errado)
+        cur.execute("""INSERT INTO athenas_devolucao VALUES
+                         (1, 'E1', 9001, %s, 'estorno', 'ESTORNO NFE', 'P1', 700, 'X5', 10, 500),
+                         (1, 'E2', 9002, %s, 'estorno', 'ESTORNO NFE', 'P1', 701, 'X5', 6, 7000)""", (d, d))
+        n, v = athenas.marcar_estornadas(cur)
+        assert (n, v) == (1, Decimal('500.00'))
+        cur.execute("SELECT numero, cancelada FROM athenas_nota WHERE numero IN (700, 701) ORDER BY numero")
+        assert cur.fetchall() == [(700, True), (701, False)]
+        athenas.vendas_do_erp(cur, desde=d - timedelta(days=1))
+        cur.execute("SELECT DISTINCT numnota FROM faturamento_vendas WHERE numnota IN (700, 701)")
+        assert [r[0] for r in cur.fetchall()] == [701]
+        assert athenas.marcar_estornadas(cur) == (0, Decimal(0))   # já cancelada: não conta de novo
+    ana.rollback()

@@ -361,6 +361,9 @@ Regras combinadas com a Sollis (detalhes no topo de `comissao.py`):
   e trava o fechamento. Limite comparado = o da tabela de hoje.
 - **Sem participação** (`comissao_excecao`): cliente + produto (ou o cliente todo), taxa própria, início e fim.
   Com a redução, vale a menor.
+- **Nota estornada:** venda desfeita por estorno de NF-e de MESMO valor (passou o prazo de cancelar) é tratada como
+  cancelada em toda a base (`athenas.marcar_estornadas`, lista em `athenas_estornada`). Estorno com valor diferente
+  (número digitado errado) não derruba a venda.
 - **Devolução e estorno de NF-e** (`athenas_devolucao`, bloco `#devolucoes` da leitura direta): negativos no mês em
   que acontecem, com taxa e vendedor da venda original (pelo número da nota; sem ele, a última venda do produto ao
   cliente). Estorno sem a nota nas vendas não desconta (lista "não descontam").
