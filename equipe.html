@@ -91,7 +91,7 @@
 <div class="container">
   <h2>Equipe e metas</h2>
   <div class="sub">Quem está no time de vendas e a meta de cada um no mês. O que muda aqui vale na hora no painel e é
-    mantido pela carga noturna da planilha.</div>
+    mantido pela carga <!--so-athenas-->noturna da planilha<!--/so-athenas--><!--outro-erp do ERP/outro-erp-->.</div>
   <nav class="abas">
     <a href="#vendedores" data-aba="vendedores">Vendedores</a>
     <a href="#metas" data-aba="metas">Metas do mês</a>
@@ -106,9 +106,10 @@
           <input type="text" id="novoNome" style="width:100%" maxlength="80" placeholder="ex.: Maria Souza"></div>
         <button class="btn-sm btn-pri" id="btnCriar">Cadastrar</button>
       </div>
-      <div class="nota">Para quem entrou e ainda não aparece na planilha de vendas: ele já ganha código para receber carteira,
+      <div class="nota"><!--so-athenas-->Para quem entrou e ainda não aparece na planilha de vendas: ele já ganha código para receber carteira,
         meta e login. Escreva o nome <b>como vai aparecer na planilha</b> — é pelo nome que a carga reconhece o vendedor e
-        mantém o mesmo código.</div>
+        mantém o mesmo código.<!--/so-athenas--><!--outro-erp O vendedor cadastrado no ERP entra aqui sozinho na próxima leitura, com o código dele. Use este
+        cadastro só para quem <b>não vai ter</b> cadastro no ERP./outro-erp--></div>
     </div>
 
     <div class="card">
@@ -279,12 +280,12 @@ function abrirDesativar(cod) {
     <div class="dim" style="font-size:.86rem;line-height:1.5">Ele sai do ranking, da positivação, das metas e da lista de quem pode
       receber carteira. As vendas que ele fez continuam no histórico.</div>
     ${v.clientes ? `<div class="campo"><label class="rot" for="selSuc">A carteira dele (${v.clientes} cliente${v.clientes > 1 ? 's' : ''}) vai para</label>
-      <select id="selSuc"><option value="">— não transferir agora (a planilha resolve na próxima carga) —</option>
+      <select id="selSuc"><option value="">— não transferir agora<!--so-athenas--> (a planilha resolve na próxima carga)<!--/so-athenas--> —</option>
         ${outros.map(o => `<option value="${o.codusur}">${esc(o.nome)} (${o.clientes} clientes)</option>`).join('')}</select>
-      <div class="nota">Cada cliente troca de vendedor com histórico (como a troca em Cadastros). Quando a planilha passar a
-        trazer o mesmo vendedor, a troca daqui deixa de ser necessária sozinha.</div></div>` : ''}
+      <div class="nota">Cada cliente troca de vendedor com histórico (como a troca em Cadastros).<!--so-athenas--> Quando a planilha passar a
+        trazer o mesmo vendedor, a troca daqui deixa de ser necessária sozinha.<!--/so-athenas--></div></div>` : ''}
     ${v.em_dupla.length ? `<div class="aviso">${esc(v.nome)} faz parte da dupla <b>${esc(v.em_dupla.join(', '))}</b>. Os clientes
-      da dupla continuam com a dupla: ajuste o vendedor deles pela planilha ou cliente a cliente em Cadastros.</div>` : ''}
+      da dupla continuam com a dupla: ajuste o vendedor deles <!--so-athenas-->pela planilha ou <!--/so-athenas-->cliente a cliente em Cadastros.</div>` : ''}
     ${logins.length ? `<div class="campo"><label class="chk"><input type="checkbox" id="chkAcesso" checked>
       <span>Bloquear o acesso dele ao painel e ao app de vendas<br><span class="dim" style="font-size:.8rem">${logins.map(u => esc(u.email)).join(', ')} — a sessão aberta cai na hora</span></span></label></div>` : ''}
     <div class="campo"><label class="rot" for="txtMotivo">Motivo (opcional)</label>

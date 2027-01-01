@@ -25,6 +25,10 @@ os.environ['SEM_CUSTO'] = '0'
 # Piso da Curva ABC da base sintética (distribuidor); na Sollis o padrão é 10 produtos / R$ 20 mil.
 os.environ['ABC_MIN_PRODUTOS'] = '200'
 os.environ['ABC_MIN_VENDA'] = '100000'
+# Nome do ERP nas telas: o padrão (o `.env` de outro cliente usa outro)
+os.environ['ERP_NOME'] = 'Athenas'
+os.environ['SEM_COMISSAO'] = '0'
+os.environ['SEM_ABA_CUSTO'] = '0'
 
 import pytest
 import fakeredis

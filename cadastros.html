@@ -229,13 +229,13 @@ function desenhar(msg, tipo) {
     .sort((a, b) => String(b.q).localeCompare(String(a.q))).map(x => x.html).join('');
   const v = j.vendedor || {};
   const blocoVend = `<div class="bloco"><h4>Vendedor (dono da carteira)</h4>
-    <div><b>${esc(v.nome || '—')}</b>${v.troca ? ` <span class="dim">· trocado aqui em ${hora(v.troca.em)}${v.troca.usuario ? ' por ' + esc(v.troca.usuario) : ''}${v.troca.antes_nome ? ' · na planilha: ' + esc(v.troca.antes_nome) : ''}</span>` : ''}</div>
+    <div><b>${esc(v.nome || '—')}</b>${v.troca ? ` <span class="dim">· trocado aqui em ${hora(v.troca.em)}${v.troca.usuario ? ' por ' + esc(v.troca.usuario) : ''}${v.troca.antes_nome ? ' · antes: ' + esc(v.troca.antes_nome) : ''}</span>` : ''}</div>
     ${j.pode_trocar_vendedor ? `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center">
         <select id="novoVend">${(j.vendedores || []).map(o => `<option value="${o.codusur}" ${o.codusur === v.codusur ? 'selected' : ''}>${esc(o.nome)}</option>`).join('')}</select>
         <input id="motivoVend" placeholder="Motivo (opcional)" style="flex:1;min-width:180px">
         <button class="btn pri" onclick="trocarVendedor()">Trocar vendedor</button></div>
-      <div class="dim" style="margin-top:6px">Vale na hora no app e nas análises${j.regua === 'carteira' ? ' — e todo o histórico de compras do cliente vai junto para o novo vendedor' : ''}.
-        Atualize também a aba "Clientes por Vendedor" da planilha: quando ela tiver o mesmo vendedor, a troca daqui deixa de ser necessária.</div>` : ''}
+      <div class="dim" style="margin-top:6px">Vale na hora no app e nas análises${j.regua === 'carteira' ? ' — e todo o histórico de compras do cliente vai junto para o novo vendedor' : ''}.<!--so-athenas-->
+        Atualize também a aba "Clientes por Vendedor" da planilha: quando ela tiver o mesmo vendedor, a troca daqui deixa de ser necessária.<!--/so-athenas--></div>` : ''}
     <div class="msg" id="msgVend"></div></div>`;
   document.getElementById('gaveta').innerHTML = `
     <button class="btn-sm fechar" onclick="fechar()">Fechar</button>
@@ -265,7 +265,7 @@ function blocoRegras(j) {
   return `<div class="bloco"><h4>Regras do cliente</h4>
     <label style="display:flex;gap:8px;align-items:flex-start;cursor:pointer">
       <input type="checkbox" ${r.interno ? 'checked' : ''} onchange="salvarRegra({interno: this.checked}, this)" style="margin-top:3px">
-      <span><b>Empresa do grupo</b> — venda para este cliente é transferência entre a Sollis e a Active, <b>não é venda</b>:
+      <span><b>Empresa do grupo</b> — venda para este cliente é transferência entre as empresas do grupo, <b>não é venda</b>:
         sai de todas as análises e da carteira.${r.interno ? ` <span class="dim">Hoje fora: ${r.notas_fora} nota(s), ${BRL(r.valor_fora)}.</span>` : ''}</span></label>
     <div style="margin-top:12px"><b>Vendedor por linha de produto</b>
       <div class="dim" style="margin:3px 0 6px">Quando o cliente é atendido por outro vendedor numa divisão (ex.: os ácidos com um, o resto com o dono).

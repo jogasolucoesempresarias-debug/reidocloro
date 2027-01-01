@@ -153,7 +153,11 @@ def sql_direto(desde):
     return '\n'.join(partes + ["SELECT '#fim' FROM RDB$DATABASE;", 'COMMIT;', ''])
 
 
-def separar_direto(texto):
+BLOCOS = ('notas', 'itens', 'clientes', 'produtos')          # obrigatórios: sem um deles a leitura foi cortada
+BLOCOS_OPCIONAIS = ('devolucoes', 'compras', 'notas_extra')
+
+
+def separar_direto(texto, obrigatorios=BLOCOS):
     """Saída do isql → {bloco: [linhas]}. Sem o #fim, ou sem algum bloco, a leitura foi cortada: erro."""
     blocos, atual = {}, None
     for ln in (x.strip() for x in texto.splitlines()):
@@ -162,14 +166,15 @@ def separar_direto(texto):
             blocos[atual] = []
         elif atual and '|' in ln:
             blocos[atual].append(ln)
-    faltam = [n for n in ('notas', 'itens', 'clientes', 'produtos', 'fim') if n not in blocos]
-    vazios = [n for n in ('notas', 'itens', 'clientes', 'produtos') if n in blocos and not blocos[n]]
+    faltam = [n for n in (*obrigatorios, 'fim') if n not in blocos]
+    vazios = [n for n in obrigatorios if n in blocos and not blocos[n]]
     if faltam or vazios:
         raise ValueError(f'leitura incompleta (faltou {faltam}, vazio {vazios})')
     return blocos
 
 
-def exportar_direto(conexao, empresa, saida, desde='2024-01-01'):
+def exportar_direto(conexao, empresa, saida, desde='2024-01-01', sql=None, blocos_erp=BLOCOS):
+    """`sql` e `blocos_erp`: outro ERP em Firebird (carga/mr.py) usa a mesma leitura com as consultas dele."""
     saida = Path(saida).resolve()
     saida.mkdir(parents=True, exist_ok=True)
     usuario, senha = os.getenv('FB_USUARIO', ''), os.getenv('FB_SENHA', '')
@@ -180,7 +185,7 @@ def exportar_direto(conexao, empresa, saida, desde='2024-01-01'):
     cmd = ['docker', 'run', '--rm', '-i', *rede, '-e', 'ISC_USER', '-e', 'ISC_PASSWORD', '--entrypoint',
            '/opt/firebird/bin/isql', 'firebirdsql/firebird:5', '-q', '-i', '/dev/stdin', conexao]
     try:
-        r = subprocess.run(cmd, input=sql_direto(desde).encode('utf-8'), capture_output=True, timeout=900,
+        r = subprocess.run(cmd, input=(sql or sql_direto(desde)).encode('utf-8'), capture_output=True, timeout=900,
                            env=dict(os.environ, ISC_USER=usuario, ISC_PASSWORD=senha, MSYS_NO_PATHCONV='1'))
     except subprocess.TimeoutExpired:
         raise SystemExit(f'empresa {empresa}: o banco não terminou de responder em 15 min') from None
@@ -189,13 +194,13 @@ def exportar_direto(conexao, empresa, saida, desde='2024-01-01'):
     if r.returncode != 0 or 'Statement failed' in texto + erros:
         raise SystemExit(f'empresa {empresa}: o banco recusou a leitura — {" ".join(erros.split())[:300] or texto[:300]}')
     try:
-        blocos = separar_direto(texto)
+        blocos = separar_direto(texto, blocos_erp)
     except ValueError as e:
         raise SystemExit(f'empresa {empresa}: {e}') from None
-    for nome in ('notas', 'itens', 'clientes', 'produtos', 'devolucoes', 'compras', 'notas_extra'):
+    for nome in (*blocos_erp, *BLOCOS_OPCIONAIS):
         if nome in blocos:
             (saida / f'{nome}_{empresa}.psv').write_text('\n'.join(blocos[nome]) + '\n', encoding='utf-8')
-    print(f'empresa {empresa}: ' + ' · '.join(f'{len(blocos[n])} {n}' for n in ('notas', 'itens', 'clientes', 'produtos')))
+    print(f'empresa {empresa}: ' + ' · '.join(f'{len(blocos[n])} {n}' for n in blocos_erp))
 
 
 # ───────────────────────────── carga ─────────────────────────────
@@ -470,6 +475,8 @@ CREATE TABLE IF NOT EXISTS athenas_nota (
     empresa SMALLINT, idmaster TEXT, numero BIGINT, nfse BOOLEAN, data DATE, tipo_mov INTEGER, tipo_nome TEXT,
     venda BOOLEAN, cancelada BOOLEAN, valor NUMERIC(14,2), codpessoa TEXT, codcli INTEGER, filial TEXT,
     PRIMARY KEY (empresa, idmaster));
+-- vendedor DA VENDA, quando o ERP grava (MR Sistemas). Vazio = a venda é do dono do cliente (régua da carteira)
+ALTER TABLE athenas_nota ADD COLUMN IF NOT EXISTS codusur INTEGER;
 CREATE INDEX IF NOT EXISTS ix_athenas_nota_num ON athenas_nota (empresa, numero);
 CREATE INDEX IF NOT EXISTS ix_athenas_nota_cli ON athenas_nota (codcli, data);
 CREATE TABLE IF NOT EXISTS athenas_item (
@@ -581,9 +588,10 @@ def gravar(cur, notas, itens, clientes, produtos):
     cur.execute("SET lock_timeout = '10s'")
     cur.execute(DDL)
     cur.execute("TRUNCATE athenas_nota, athenas_item, athenas_cliente, athenas_produto")
-    cur.executemany("INSERT INTO athenas_nota VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+    cur.executemany("INSERT INTO athenas_nota (empresa, idmaster, numero, nfse, data, tipo_mov, tipo_nome, venda, cancelada, "
+                    "valor, codpessoa, codcli, filial, codusur) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                     [(n['empresa'], n['idmaster'], n['numero'], n['nfse'], n['data'], n['tm'], n['tipo'], n['venda'],
-                      n['cancelada'], n['valor'], n['codpessoa'], n['codcli'], n['filial']) for n in notas])
+                      n['cancelada'], n['valor'], n['codpessoa'], n['codcli'], n['filial'], n.get('codusur')) for n in notas])
     prod_map = {k: p['codprod'] for k, p in produtos.items()}
     venda_ids = {(n['empresa'], n['idmaster']) for n in notas if n['venda']}
     cur.executemany("INSERT INTO athenas_item VALUES (%s,%s,%s,%s,%s,%s,%s)",
@@ -759,6 +767,8 @@ def vendas_do_erp(cur, desde=VENDAS_DESDE, dono_sem_carteira=None, app=None):
     cur.execute("SELECT to_regclass('athenas_nota')")
     if not cur.fetchone()[0]:
         return {'aviso': 'sem carga do Athenas'}
+    # base carregada antes de existir a coluna (revincular sem carga nova)
+    cur.execute("ALTER TABLE athenas_nota ADD COLUMN IF NOT EXISTS codusur INTEGER")
     if dono_sem_carteira is None:
         cur.execute("SELECT codusur FROM pcusuari WHERE lower(nome) = 'sede' ORDER BY codusur LIMIT 1")
         r = cur.fetchone()
@@ -827,7 +837,8 @@ def vendas_do_erp(cur, desde=VENDAS_DESDE, dono_sem_carteira=None, app=None):
                               e.embalagem, 'S' FROM produto_extra e
                        WHERE NOT EXISTS (SELECT 1 FROM pcprodut p WHERE p.codprod = e.codprod)""", (div, div, div))
 
-    # 3. a venda: uma linha por item; vendedor = dono do cliente (régua da carteira); divisão = a do produto
+    # 3. a venda: uma linha por item; vendedor = o da nota, se o ERP grava; senão o dono do cliente (régua da
+    #    carteira); divisão = a do produto
     cur.execute("SET lock_timeout = '10s'")
     cur.execute("TRUNCATE faturamento_vendas")
     cur.execute("""
@@ -836,14 +847,14 @@ def vendas_do_erp(cur, desde=VENDAS_DESDE, dono_sem_carteira=None, app=None):
            codsec, codmarca, codfornecprinc, fornecprinc, codfornec, codfilial, codoper, bonific, qt, vlvenda,
            icmsretido, vlfecp, vlcustofin, vlcustofinbonif)
         SELECT dense_rank() OVER (ORDER BY n.empresa, n.idmaster), n.numero, n.data, n.codcli, c.cliente, c.estent,
-               c.codusur1, coalesce(u.codsupervisor, 1), i.codprod, p.descricao, p.codepto, p.codepto, NULL, p.codepto,
-               d.descricao, p.codepto, n.empresa::text, 'S', 'N', coalesce(i.qt, 0), i.valor, 0, 0, 0, 0
+               coalesce(n.codusur, c.codusur1), coalesce(u.codsupervisor, 1), i.codprod, p.descricao, p.codepto, p.codepto,
+               NULL, p.codepto, d.descricao, p.codepto, n.empresa::text, 'S', 'N', coalesce(i.qt, 0), i.valor, 0, 0, 0, 0
         FROM athenas_nota n
         JOIN athenas_item i ON i.empresa = n.empresa AND i.idmaster = n.idmaster
         JOIN pcclient c ON c.codcli = n.codcli
         JOIN pcprodut p ON p.codprod = i.codprod
         LEFT JOIN pcdepto d ON d.codepto = p.codepto
-        LEFT JOIN pcusuari u ON u.codusur = c.codusur1
+        LEFT JOIN pcusuari u ON u.codusur = coalesce(n.codusur, c.codusur1)
         WHERE n.venda AND NOT coalesce(n.cancelada, false) AND n.numero IS NOT NULL AND n.data >= %s
           AND coalesce(i.valor, 0) <> 0""", (desde,))
     res['linhas'] = cur.rowcount
@@ -919,10 +930,10 @@ def revincular_da_base(cur):
             sum(1 for p in produtos.values() if p['codprod']), len(produtos))
 
 
-def _venda_e_regras(c, app_c):
+def _venda_e_regras(c, app_c, desde=VENDAS_DESDE):
     """Venda das análises pelo ERP + regras dos clientes (depois de carregar ou de revincular)."""
     with c.cursor() as cur:
-        print('venda pelo ERP:', vendas_do_erp(cur, app=app_c))
+        print('venda pelo ERP:', vendas_do_erp(cur, desde, app=app_c))
         enriquecer(cur)
     # sem commit aqui: `reaplicar` fecha a transação. De dia tem gente no painel, e a venda entre as empresas não
     # pode aparecer nem por um instante (o cache guardaria)

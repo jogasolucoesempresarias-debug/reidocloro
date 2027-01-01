@@ -974,6 +974,31 @@ def _registrar_acao(resp):
     return resp
 
 
+# Nome do ERP nas telas. Os textos foram escritos para o Athenas; outro ERP (ERP_NOME="ERP") troca a palavra e os
+# trechos que só valem para o Athenas: <!--so-athenas-->…<!--/so-athenas--> sai, <!--outro-erp … /outro-erp--> entra.
+ERP_NOME = os.getenv('ERP_NOME', 'Athenas')
+SEM_ABA_CUSTO = os.getenv('SEM_ABA_CUSTO', '0') == '1'      # cliente sem o módulo "Custo dos produtos"
+
+
+def texto_do_erp(html, nome):
+    if nome == 'Athenas':
+        return html
+    html = re.sub(r'<!--so-athenas-->.*?<!--/so-athenas-->', '', html, flags=re.S)
+    html = re.sub(r'<!--outro-erp (.*?) ?/outro-erp-->', r'\1', html, flags=re.S)
+    return html.replace('Athenas', nome)
+
+
+@app.after_request
+def _nome_do_erp(resp):
+    if (ERP_NOME != 'Athenas' or SEM_ABA_CUSTO) and resp.status_code == 200 and resp.mimetype == 'text/html':
+        resp.direct_passthrough = False
+        html = texto_do_erp(resp.get_data(as_text=True), ERP_NOME)
+        if SEM_ABA_CUSTO:
+            html = re.sub(r'<!--aba-custo-->.*?<!--/aba-custo-->', '', html, flags=re.S)
+        resp.set_data(html)
+    return resp
+
+
 @app.after_request
 def _log_download(resp):
     """Registra QUALQUER download num ponto só (pedido do diretor 07/2026: saber quem usa).
@@ -11758,6 +11783,8 @@ def _comissao_liberada():
 
 def _comissao_acesso():
     """'gestao' (admin/supervisor), 'vendedor' (só a própria, depois de liberada) ou None."""
+    if os.getenv('SEM_COMISSAO', '0') == '1':          # cliente sem o módulo de comissão
+        return None
     role = session.get('role')
     if role in ('admin', 'supervisor'):
         return 'gestao'
