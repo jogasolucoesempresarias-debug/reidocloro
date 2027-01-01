@@ -19,11 +19,10 @@
     index: {
       'Série temporal — 12 meses': 'Venda mês a mês nos últimos 12 meses.',
       'Crescimento vs ano anterior': 'O período escolhido no filtro contra o MESMO período do ano anterior (no mês atual, até o mesmo dia). Receita = venda líquida; Positivação cliente = clientes que compraram; Positivação mix = produtos comprados por cliente somados (cada produto que cada cliente comprou conta uma vez). É a mesma conta do % embaixo dos cards.',
-      'Top 10 departamentos por lucro (12m)': 'Departamentos que mais venderam nos últimos 12 meses, com a fatia de cada um. Clique para ver os clientes.',
-      'Top 10 vendedores por lucro (12m)': 'Vendedores que mais venderam nos últimos 12 meses.',
-      'Top 10 vendedores por venda (12m)': 'Vendedores que mais venderam nos últimos 12 meses.',
-      'Top 10 clientes por lucro (12m)': 'Clientes que mais compraram nos últimos 12 meses.',
-      'Top 10 clientes por venda (12m)': 'Clientes que mais compraram nos últimos 12 meses.'
+      'Venda': 'Venda no período escolhido no alto da tela.',
+      'Top 10 departamentos por venda': 'Departamentos que mais venderam no período escolhido no alto da tela, com a fatia de cada um. Clique para ver os clientes.',
+      'Top 10 vendedores por venda': 'Vendedores que mais venderam no período escolhido no alto da tela.',
+      'Top 10 clientes por venda': 'Clientes que mais compraram no período escolhido no alto da tela.'
     },
     radar: {
       'Radar de Produtos': 'Produtos e clientes que reduziram ou pararam de comprar — onde a receita está escorrendo.',

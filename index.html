@@ -277,14 +277,14 @@
   <div class="tables-2col">
     <!-- Top 10 departamentos por lucro (clique → clientes) -->
     <div class="table-card">
-      <h3 data-tip-key="Top 10 departamentos por lucro (12m)">Top 10 departamentos por venda (<span class="rot-per">12m</span>) — clique para ver os clientes</h3>
+      <h3 data-tip-key="Top 10 departamentos por venda">Top 10 departamentos por venda (<span class="rot-per">12m</span>) — clique para ver os clientes</h3>
       <div class="table-scroll">
         <table>
           <thead>
             <tr>
               <th>#</th>
               <th>Departamento</th>
-              <th class="num">Venda 12m</th>
+              <th class="num">Venda</th>
               <th class="num">% da venda</th>
               <th class="num">Clientes</th>
             </tr>
@@ -296,14 +296,14 @@
 
     <!-- Top 10 vendedores por lucro (escondido p/ vendedor) -->
     <div class="table-card hidden" id="cardVendedores">
-      <h3>Top 10 vendedores por venda (<span class="rot-per">12m</span>)</h3>
+      <h3 data-tip-key="Top 10 vendedores por venda">Top 10 vendedores por venda (<span class="rot-per">12m</span>)</h3>
       <div class="table-scroll">
         <table>
           <thead>
             <tr>
               <th>#</th>
               <th>Vendedor</th>
-              <th class="num">Venda 12m</th>
+              <th class="num">Venda</th>
               <th class="num">Clientes</th>
             </tr>
           </thead>
@@ -315,7 +315,7 @@
 
   <!-- Top clientes -->
   <div class="table-card">
-    <h3>Top 10 clientes por venda (<span class="rot-per">12m</span>)</h3>
+    <h3 data-tip-key="Top 10 clientes por venda">Top 10 clientes por venda (<span class="rot-per">12m</span>)</h3>
     <div class="table-scroll">
       <table>
         <thead>
@@ -324,8 +324,8 @@
             <th>Cliente</th>
             <th>UF</th>
             <th>Vendedor</th>
-            <th class="num" onclick="sortTop('Lucro12m')" title="Ordenar por lucro">Lucro 12m<span id="setaTopLucro"></span></th>
-            <th class="num" onclick="sortTop('Venda12m')" title="Ordenar por venda">Venda 12m<span id="setaTopVenda"></span></th>
+            <th class="num" onclick="sortTop('Lucro12m')" title="Ordenar por lucro">Lucro<span id="setaTopLucro"></span></th>
+            <th class="num" onclick="sortTop('Venda12m')" title="Ordenar por venda">Venda<span id="setaTopVenda"></span></th>
           </tr>
         </thead>
         <tbody id="tbodyTop"></tbody>
@@ -595,13 +595,13 @@ async function abrirDeptoPanel(codepto) {
     || (codepto === 'null' && d.codepto == null));
   document.getElementById('depto_titulo').textContent = depto ? (depto.nome || ('Depto ' + codepto)) : 'Departamento';
   document.getElementById('depto_meta').textContent = depto
-    ? `Venda ${BRL.format(depto.venda || 0)} · ${PCT(depto.share || 0)} da venda · ${NUM.format(depto.clientes_unicos || 0)} clientes` : '';
+    ? `Venda (${Periodo.rotulo('dashboard')}) ${BRL.format(depto.venda || 0)} · ${PCT(depto.share || 0)} da venda · ${NUM.format(depto.clientes_unicos || 0)} clientes` : '';
   document.getElementById('deptoPanel').classList.add('open');
   document.getElementById('backdropDepto').classList.add('show');
   const body = document.getElementById('depto_body');
   body.innerHTML = '<div style="color:var(--text-dim);font-size:0.85rem">Carregando clientes…</div>';
   try {
-    const d = await fetchJSON(_comFiltro(`/api/categorias/${codepto}/clientes?limit=30`));
+    const d = await fetchJSON(_comPeriodo(`/api/categorias/${codepto}/clientes?limit=30`));
     _deptoRows = d.rows || [];
     _deptoSort = { col: 'VendaCat', dir: 'desc' };   // sempre reabre na ordem padrão (maior venda → menor)
     if (!_deptoRows.length) { body.innerHTML = '<div style="color:var(--text-dim)">Nenhum cliente nesse departamento.</div>'; return; }
@@ -635,8 +635,8 @@ function renderDeptoTabela() {
     <table>
       <thead><tr>
         <th>#</th><th>Cliente</th><th>UF</th>
-        <th class="num" onclick="sortDepto('VendaCat')" title="Ordenar por venda">Venda 12m${_setaDepto('VendaCat')}</th>
-        <th class="num" onclick="sortDepto('LucroCat')" title="Ordenar por lucro">Lucro 12m${_setaDepto('LucroCat')}</th>
+        <th class="num" onclick="sortDepto('VendaCat')" title="Ordenar por venda">Venda${_setaDepto('VendaCat')}</th>
+        <th class="num" onclick="sortDepto('LucroCat')" title="Ordenar por lucro">Lucro${_setaDepto('LucroCat')}</th>
       </tr></thead>
       <tbody>
         ${rows.map((r, i) => `
