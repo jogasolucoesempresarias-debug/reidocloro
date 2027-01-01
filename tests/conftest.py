@@ -29,6 +29,7 @@ os.environ['ABC_MIN_VENDA'] = '100000'
 os.environ['ERP_NOME'] = 'Athenas'
 os.environ['SEM_COMISSAO'] = '0'
 os.environ['SEM_ABA_CUSTO'] = '0'
+os.environ['SEM_BASE_VENDAS'] = '0'
 
 import pytest
 import fakeredis

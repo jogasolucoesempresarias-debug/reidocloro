@@ -978,6 +978,8 @@ def _registrar_acao(resp):
 # trechos que só valem para o Athenas: <!--so-athenas-->…<!--/so-athenas--> sai, <!--outro-erp … /outro-erp--> entra.
 ERP_NOME = os.getenv('ERP_NOME', 'Athenas')
 SEM_ABA_CUSTO = os.getenv('SEM_ABA_CUSTO', '0') == '1'      # cliente sem o módulo "Custo dos produtos"
+# Tela /base-vendas: retrato da planilha de controle da Sollis. Sai do menu e do ar em quem usa outro ERP.
+SEM_BASE_VENDAS = os.getenv('SEM_BASE_VENDAS', '0' if ERP_NOME == 'Athenas' else '1') == '1'
 
 
 def texto_do_erp(html, nome):
@@ -1884,6 +1886,7 @@ def me():
         'empresa': _empresa_req(),
         # Comissão: 'gestao' (admin/supervisor), 'vendedor' (só a própria, depois de liberada) ou None
         'comissao': _comissao_acesso(),
+        'base_vendas': not SEM_BASE_VENDAS,
     })
 
 
@@ -11670,12 +11673,16 @@ def api_admin_alteracoes():
 @app.route('/base-vendas')
 @login_required
 def base_vendas_page():
+    if SEM_BASE_VENDAS:
+        return redirect('/')
     return send_from_directory('.', 'base-vendas.html')
 
 
 @app.route('/api/base-vendas')
 @login_required
 def api_base_vendas():
+    if SEM_BASE_VENDAS:
+        return jsonify({'ok': False, 'error': 'Tela não disponível'}), 404
     from datetime import date as _date
     try:
         ate = _date.fromisoformat(request.args['ate']) if request.args.get('ate') else datetime.now().date()

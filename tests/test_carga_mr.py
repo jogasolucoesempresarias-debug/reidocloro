@@ -161,3 +161,14 @@ def test_textos_do_erp():
     html = 'nota do Athenas<!--so-athenas--> da Sollis<!--/so-athenas--><!--outro-erp  do mês/outro-erp-->'
     assert server.texto_do_erp(html, 'Athenas') == html
     assert server.texto_do_erp(html, 'ERP') == 'nota do ERP do mês'
+
+
+def test_base_de_vendas_desligada(client, usuario_admin, clean_redis, monkeypatch):
+    import server
+    client.post('/api/login', json={'email': usuario_admin['email'], 'senha': usuario_admin['senha']})
+    assert client.get('/api/me').json['base_vendas'] is True
+    assert client.get('/base-vendas').status_code == 200
+    monkeypatch.setattr(server, 'SEM_BASE_VENDAS', True)
+    assert client.get('/api/me').json['base_vendas'] is False
+    assert client.get('/base-vendas').status_code == 302
+    assert client.get('/api/base-vendas').status_code == 404

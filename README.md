@@ -444,6 +444,7 @@ python -X utf8 server.py                            # http://localhost:5000
 | `APP_VENDAS_NOME` | `JOGA Vendas` | Nome do app do vendedor |
 | `SEM_CUSTO` | `1` | Base sem custo: esconde lucro/margem/R$ por kg |
 | `SEM_FORNECEDOR` | `1` | Fabricante: esconde o filtro e a coluna Fornecedor (repetia o departamento) |
+| `SEM_BASE_VENDAS` | `0` no Athenas, `1` nos demais | Tira a tela Base de vendas do menu e do ar |
 | `VENDEDORES_TECNICOS` | vazio | Códigos que não são vendedor (lista separada por vírgula) |
 | `ABC_MIN_PRODUTOS` `ABC_MIN_VENDA` | `10` `20000` | Piso de amostra da Curva ABC (abaixo, a tela avisa) |
 | `MARCA_DIR` | `app/marca` | Pasta (fora do git) com `empresas.json` e o logo para o PDF do pedido. No contêiner, montar como volume |
